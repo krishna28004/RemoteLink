@@ -18,3 +18,9 @@ The foundation listens on Windows loopback and exposes a health endpoint.
 ```powershell
 ./scripts/Smoke.ps1
 ```
+
+The companion has a protocol parser and Windows input adapter. The health endpoint does not accept remote input. To run the parser and input mapping checks:
+
+```powershell
+dotnet run --project tests/ProtocolChecks
+```
