@@ -123,6 +123,8 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
 {
     if (!OriginMatches(context))
     {
+        app.Logger.LogWarning("Rejected WebSocket from origin {Origin}; expected {ExpectedOrigin}.",
+            context.Request.Headers.Origin.ToString(), url);
         context.Response.StatusCode = 403;
         return;
     }
@@ -134,9 +136,12 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
     var lease = pairing.Connect(context.Request.Cookies[sessionCookie], out bool duplicate);
     if (lease is null)
     {
+        app.Logger.LogWarning("Rejected WebSocket. Approved session: {Approved}. Duplicate session: {Duplicate}.",
+            pairing.IsApproved(context.Request.Cookies[sessionCookie]), duplicate);
         context.Response.StatusCode = duplicate ? 409 : 401;
         return;
     }
+    app.Logger.LogInformation("Accepted the approved phone WebSocket.");
     await ControlChannel.Run(context, pairing, lease);
 });
 

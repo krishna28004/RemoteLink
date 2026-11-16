@@ -86,20 +86,20 @@ async function reconnect() {
     if (res.status === 401) {
       approved = false;
       onReady(false);
-      show("Pair again on your PC");
+      show("PC no longer recognizes this phone. Create a new pair link.");
       return;
     }
     if (!res.ok) throw new Error("Session check failed");
     approved = true;
     openSocket();
   } catch {
-    schedule();
+    schedule("Can't reach the PC. Check Wi-Fi and the address.");
   }
 }
 
-function schedule() {
+function schedule(message = "Reconnecting…") {
   if (stopped || retry) return;
-  show("Reconnecting…");
+  show(message);
   retry = setTimeout(() => {
     retry = undefined;
     void reconnect();
@@ -135,12 +135,17 @@ function openSocket() {
       show("Windows could not accept input");
     }
   });
-  current.addEventListener("close", () => {
+  current.addEventListener("error", () => {
+    if (socket === current) show("Secure control connection failed. Check the PC window.");
+  });
+  current.addEventListener("close", (event) => {
     if (socket !== current) return;
     clearInterval(heartbeat);
     socket = undefined;
     onReady(false);
-    schedule();
+    if (event.code === 1006) schedule("Control link failed. Check the PC window for the reason.");
+    else if (approved) schedule("Control link closed. Reconnecting…");
+    else show("Control link closed. Pair again.");
   });
 }
 
