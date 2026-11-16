@@ -12,30 +12,44 @@ $publicCa = Join-Path $certificateDirectory 'remotelink-test-ca.cer'
 if (!(Test-Path -LiteralPath $dotnet)) { throw "The workspace .NET SDK was not found at $dotnet" }
 if (!(Test-Path -LiteralPath $repository)) { throw "RemoteLink project folder was not found at $repository" }
 
-if (!(Test-Path -LiteralPath $certificate)) {
-    if (Test-Path -LiteralPath $certificateDirectory) {
-        throw "Certificate folder already exists but the certificate is missing. Move or rename $certificateDirectory before retrying."
-    }
-    $characters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%+='
-    $bytes = [byte[]]::new(24)
-    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-    $password = -join ($bytes | ForEach-Object { $characters[$_ % $characters.Length] })
-    $password | & $dotnet run --project (Join-Path $repository 'tools/LanCertificate') -- $Address $certificateDirectory
-    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the temporary LAN certificate.' }
-    Set-Clipboard $password
-    Write-Output 'A strong PFX password was copied to your clipboard for the companion prompt.'
+$createCertificate = !(Test-Path -LiteralPath $certificateDirectory)
+if (!$createCertificate -and (!(Test-Path -LiteralPath $certificate -PathType Leaf) -or
+    !(Test-Path -LiteralPath $publicCa -PathType Leaf))) {
+    throw "Certificate files are missing. Move or rename $certificateDirectory before retrying."
 }
 
-$env:RemoteLink__Address = $Address
-$env:RemoteLink__Hostname = $Address
-$env:RemoteLink__Certificate = $certificate
-$env:RemoteLink__CertificatePassword = Get-Clipboard
+$prompt = if ($createCertificate) { 'Create a certificate password (at least 12 characters)' } else { 'Enter your certificate password' }
+$secret = Read-Host $prompt -AsSecureString
+$password = [pscredential]::new('RemoteLink', $secret).GetNetworkCredential().Password
+if ($createCertificate -and $password.Length -lt 12) { throw 'Use at least 12 characters for the certificate password.' }
 
-Write-Output ''
-Write-Output 'Install this public certificate on the Android phone:'
-Write-Output $publicCa
-Write-Output 'Keep the PFX on this PC. The PFX password is on your clipboard.'
-Write-Output 'When Windows Firewall asks, allow RemoteLink on Private networks only.'
-Write-Output 'Press Ctrl+C after the phone test to stop the companion.'
-Write-Output ''
-& $dotnet run --project (Join-Path $repository 'windows-companion')
+if ($createCertificate) {
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $password | & $dotnet run --project (Join-Path $repository 'tools/LanCertificate') -- $Address $certificateDirectory
+    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the temporary LAN certificate.' }
+}
+
+$settings = @{
+    RemoteLink__Address = $Address
+    RemoteLink__Hostname = $Address
+    RemoteLink__Certificate = $certificate
+    RemoteLink__CertificatePassword = $password
+}
+$previous = @{}
+try {
+    foreach ($name in $settings.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $settings[$name])
+    }
+    Write-Host "Install this public CA certificate on Android: $publicCa"
+    Write-Host 'Keep the PFX on this PC. If Windows Firewall prompts, allow Private networks only.'
+    Write-Host "After installing the certificate, open https://${Address}:5078/health on Android."
+    Write-Host 'Type pair in this window to generate the pairing link. Press Ctrl+C when finished.'
+    & $dotnet run --project (Join-Path $repository 'windows-companion')
+    if ($LASTEXITCODE -ne 0) { throw "RemoteLink exited with code $LASTEXITCODE." }
+}
+finally {
+    foreach ($name in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previous[$name])
+    }
+}
