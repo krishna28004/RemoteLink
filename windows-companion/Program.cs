@@ -121,6 +121,12 @@ app.MapPost("/api/v1/pair/status", (HttpContext context) =>
     return Results.Ok(new { state = result.State });
 });
 
+app.MapPost("/api/v1/control-ticket", (HttpContext context) =>
+{
+    if (!OriginMatches(context)) return Results.StatusCode(403);
+    string? ticket = pairing.IssueControlTicket(context.Request.Cookies[sessionCookie]);
+    return ticket is null ? Results.Unauthorized() : Results.Ok(new { ticket });
+});
 app.MapGet("/ws/v1/control", async (HttpContext context) =>
 {
     if (!OriginMatches(context))
@@ -135,11 +141,14 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
         context.Response.StatusCode = 400;
         return;
     }
-    var lease = pairing.Connect(context.Request.Cookies[sessionCookie], out bool duplicate);
+    string? ticket = context.Request.Headers.SecWebSocketProtocol.ToString()
+        .Split(',', StringSplitOptions.TrimEntries)
+        .FirstOrDefault(value => value.StartsWith("ticket.", StringComparison.Ordinal))?[7..];
+    var lease = pairing.Connect(context.Request.Cookies[sessionCookie], ticket, out bool duplicate);
     if (lease is null)
     {
-        app.Logger.LogWarning("Rejected WebSocket. Approved session: {Approved}. Duplicate session: {Duplicate}.",
-            pairing.IsApproved(context.Request.Cookies[sessionCookie]), duplicate);
+        app.Logger.LogWarning("Rejected WebSocket. Session cookie approved: {Approved}. Control ticket present: {TicketPresent}. Duplicate session: {Duplicate}.",
+            pairing.IsApproved(context.Request.Cookies[sessionCookie]), ticket is not null, duplicate);
         context.Response.StatusCode = duplicate ? 409 : 401;
         return;
     }

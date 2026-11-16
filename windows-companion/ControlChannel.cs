@@ -17,7 +17,9 @@ internal static class ControlChannel
     {
         try
         {
-            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            string? protocol = context.Request.Headers.SecWebSocketProtocol.ToString().Contains("remotelink.v1", StringComparison.Ordinal)
+                ? "remotelink.v1" : null;
+            using var socket = await context.WebSockets.AcceptWebSocketAsync(protocol);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, context.RequestAborted);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
             var buffer = new byte[4096];

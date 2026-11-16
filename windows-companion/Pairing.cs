@@ -11,6 +11,8 @@ internal sealed class Pairing
     private Pending? pending;
     private string? sessionHash;
     private DateTimeOffset sessionExpires;
+    private string? ticketHash;
+    private DateTimeOffset ticketExpires;
     private CancellationTokenSource? active;
 
     public string Open()
@@ -95,12 +97,26 @@ internal sealed class Pairing
             return DateTimeOffset.UtcNow < sessionExpires && Matches(credential, sessionHash);
     }
 
-    public CancellationTokenSource? Connect(string? credential, out bool duplicate)
+    public string? IssueControlTicket(string? credential)
+    {
+        lock (gate)
+        {
+            if (!IsApproved(credential)) return null;
+            string ticket = Token();
+            ticketHash = Hash(ticket);
+            ticketExpires = DateTimeOffset.UtcNow.AddSeconds(30);
+            return ticket;
+        }
+    }
+
+    public CancellationTokenSource? Connect(string? credential, string? ticket, out bool duplicate)
     {
         lock (gate)
         {
             duplicate = false;
-            if (!IsApproved(credential))
+            bool validTicket = DateTimeOffset.UtcNow < ticketExpires && Matches(ticket, ticketHash);
+            if (validTicket) ticketHash = null;
+            if (!IsApproved(credential) && !validTicket)
                 return null;
             if (active is not null)
             {
@@ -143,6 +159,7 @@ internal sealed class Pairing
     private void RevokeSession()
     {
         sessionHash = null;
+        ticketHash = null;
         active?.Cancel();
     }
 

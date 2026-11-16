@@ -13,6 +13,7 @@ const invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (invitation) history.replaceState(null, "", location.pathname);
 
 let socket;
+let opening = false;
 let approved = false;
 let ready = false;
 let stopped = false;
@@ -40,7 +41,7 @@ function send(type, fields = {}) {
 }
 
 const request = (path, options = {}) =>
-  fetch(path, { ...options, cache: "no-store", signal: AbortSignal.timeout(5000) });
+  fetch(path, { ...options, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000) });
 
 async function pair() {
   if (invitation) {
@@ -107,11 +108,30 @@ function schedule(message = "Reconnecting…") {
   backoff = Math.min(4000, backoff * 2);
 }
 
-function openSocket() {
+async function openSocket() {
+  if (socket || opening || stopped) return;
+  opening = true;
+  let ticket;
+  try {
+    const response = await request("/api/v1/control-ticket", { method: "POST" });
+    if (response.status === 401) {
+      approved = false;
+      onReady(false);
+      show("Phone session was not saved. Open a fresh pairing link.");
+      return;
+    }
+    if (!response.ok) throw new Error("Ticket request failed");
+    ({ ticket } = await response.json());
+  } catch {
+    schedule("Could not prepare the control link. Reconnecting…");
+    return;
+  } finally {
+    opening = false;
+  }
   if (socket || stopped) return;
   const url = new URL("/ws/v1/control", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const current = new WebSocket(url);
+  const current = new WebSocket(url, ["remotelink.v1", "ticket." + ticket]);
   socket = current;
   show("Connecting…");
   current.addEventListener("message", (event) => {
@@ -136,7 +156,7 @@ function openSocket() {
     }
   });
   current.addEventListener("error", () => {
-    if (socket === current) show("Secure control connection failed. Check the PC window.");
+    if (socket === current) show("Control connection failed. Check the PC window.");
   });
   current.addEventListener("close", (event) => {
     if (socket !== current) return;

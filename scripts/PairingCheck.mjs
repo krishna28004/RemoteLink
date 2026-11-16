@@ -8,7 +8,7 @@ const dotnet = process.argv[2] ?? "dotnet";
 const port = Number(process.argv[3] ?? 5088);
 const checkWeb = process.argv.includes("--web");
 const origin = "http://127.0.0.1:" + port;
-const assembly = fileURLToPath(new URL("../windows-companion/bin/Debug/net10.0/RemoteLink.Companion.dll", import.meta.url));
+const assembly = process.env.REMOTELINK_ASSEMBLY ?? fileURLToPath(new URL("../windows-companion/bin/Debug/net10.0/RemoteLink.Companion.dll", import.meta.url));
 const child = spawn(dotnet, [assembly, "--RemoteLink:Port=" + port], {
   stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
 });
@@ -41,10 +41,11 @@ function cookieFrom(response, name) {
   return value.split(";")[0];
 }
 
-function upgrade(cookie, source = origin) {
+function upgrade(cookie, source = origin, ticket) {
   return new Promise((resolve, reject) => {
     const req = http.get(origin + "/ws/v1/control", { headers: {
-      Origin: source, Cookie: cookie,
+      Origin: source, ...(cookie ? { Cookie: cookie } : {}),
+      ...(ticket ? { "Sec-WebSocket-Protocol": "remotelink.v1, ticket." + ticket } : {}),
       Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13",
       "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
     } });
@@ -120,7 +121,10 @@ try {
   const session = cookieFrom(poll, "remotelink_session");
   assert.equal((await poll.json()).state, "approved");
   assert.equal((await upgrade(session, "https://other.example")).code, 403);
-  const connection = await upgrade(session);
+  const ticketResponse = await post("/api/v1/control-ticket", { cookie: session });
+  assert.equal(ticketResponse.status, 200);
+  const { ticket } = await ticketResponse.json();
+  const connection = await upgrade(undefined, origin, ticket);
   socket = connection.socket;
   assert.equal(connection.code, 101);
   await expectFrame(socket, connection.head, /"type":"ready"/);
@@ -128,6 +132,7 @@ try {
   assert.equal((await upgrade(session)).code, 409);
   socket.destroy();
   socket = undefined;
+  assert.equal((await upgrade(undefined, origin, ticket)).code, 401);
   let resumed;
   for (let attempt = 0; attempt < 25; attempt++) {
     resumed = await upgrade(session);
