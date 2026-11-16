@@ -7,6 +7,13 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args,
     ContentRootPath = AppContext.BaseDirectory
 });
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole(options =>
+{
+    options.SingleLine = true;
+    options.TimestampFormat = "HH:mm:ss ";
+});
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
 var settings = builder.Configuration.GetSection("RemoteLink");
 int port = settings.GetValue("Port", 5078);
 if (port is < 1024 or > 65535)
