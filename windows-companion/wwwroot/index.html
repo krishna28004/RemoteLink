@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>RemoteLink</title>
+  <link rel="stylesheet" href="/controller.css">
+  <script src="/controller.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>RemoteLink</h1>
+      <p id="status" role="status">Checking connection…</p>
+    </header>
+    <section id="pairing">
+      <h2>Pair with your PC</h2>
+      <p>Type <kbd>pair</kbd> in the RemoteLink window on Windows and open the link it shows.</p>
+      <p id="confirmation" hidden></p>
+    </section>
+    <section id="controller" hidden aria-label="PC controls">
+      <div id="pad" role="group" aria-label="Touchpad"><span>Touchpad</span></div>
+      <div class="actions">
+        <button type="button" data-click="left">Left click</button>
+        <button type="button" data-click="right">Right click</button>
+        <button type="button" id="keyboard" aria-controls="typing" aria-expanded="false">Keyboard</button>
+      </div>
+      <form id="typing" hidden autocomplete="off">
+        <label for="text">Text to send</label>
+        <div class="actions">
+          <input id="text" type="text" maxlength="256" enterkeyhint="send" spellcheck="false">
+          <button type="submit">Send</button>
+        </div>
+        <div class="actions">
+          <button type="button" data-key="Escape">Esc</button>
+          <button type="button" data-key="Tab">Tab</button>
+          <button type="button" data-key="Backspace">Backspace</button>
+          <button type="button" data-key="Enter">Enter</button>
+        </div>
+      </form>
+      <footer>
+        <label for="speed">Sensitivity</label>
+        <input id="speed" type="range" min="0.5" max="2.5" value="1.5" step="0.25">
+        <button id="disconnect" type="button">Disconnect</button>
+      </footer>
+    </section>
+    <button id="connect" type="button" hidden>Connect</button>
+  </main>
+</body>
+</html>
