@@ -1,0 +1,157 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace RemoteLink.Companion;
+
+internal sealed class Pairing
+{
+    private readonly object gate = new();
+    private string? inviteHash;
+    private DateTimeOffset inviteExpires;
+    private Pending? pending;
+    private string? sessionHash;
+    private DateTimeOffset sessionExpires;
+    private CancellationTokenSource? active;
+
+    public string Open()
+    {
+        lock (gate)
+        {
+            string code = Token();
+            inviteHash = Hash(code);
+            inviteExpires = DateTimeOffset.UtcNow.AddMinutes(2);
+            pending = null;
+            return code;
+        }
+    }
+
+    public (string Proof, string Confirmation)? Request(string invitation)
+    {
+        lock (gate)
+        {
+            if (!Matches(invitation, inviteHash) || DateTimeOffset.UtcNow >= inviteExpires)
+                return null;
+
+            inviteHash = null;
+            string proof = Token();
+            string confirmation = Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
+            pending = new(Hash(proof), confirmation, DateTimeOffset.UtcNow.AddMinutes(2), false);
+            return (proof, confirmation);
+        }
+    }
+
+    public string? PendingConfirmation()
+    {
+        lock (gate)
+            return pending is { Approved: false } item && DateTimeOffset.UtcNow < item.Expires
+                ? item.Confirmation : null;
+    }
+
+    public bool Approve(string confirmation)
+    {
+        lock (gate)
+        {
+            if (pending is not { Approved: false } item || DateTimeOffset.UtcNow >= item.Expires
+                || !string.Equals(item.Confirmation, confirmation, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            pending = item with { Approved = true };
+            return true;
+        }
+    }
+
+    public bool Deny(string confirmation)
+    {
+        lock (gate)
+        {
+            if (pending is not { } item || !string.Equals(item.Confirmation, confirmation, StringComparison.OrdinalIgnoreCase))
+                return false;
+            pending = null;
+            return true;
+        }
+    }
+
+    public (string State, string? Session) Poll(string? proof)
+    {
+        lock (gate)
+        {
+            if (pending is not { } item || DateTimeOffset.UtcNow >= item.Expires || !Matches(proof, item.Hash))
+                return ("unavailable", null);
+            if (!item.Approved)
+                return ("pending", null);
+
+            pending = null;
+            RevokeSession();
+            string session = Token();
+            sessionHash = Hash(session);
+            sessionExpires = DateTimeOffset.UtcNow.AddHours(8);
+            return ("approved", session);
+        }
+    }
+
+    public bool IsApproved(string? credential)
+    {
+        lock (gate)
+            return DateTimeOffset.UtcNow < sessionExpires && Matches(credential, sessionHash);
+    }
+
+    public CancellationTokenSource? Connect(string? credential, out bool duplicate)
+    {
+        lock (gate)
+        {
+            duplicate = false;
+            if (!IsApproved(credential))
+                return null;
+            if (active is not null)
+            {
+                duplicate = true;
+                return null;
+            }
+
+            active = new CancellationTokenSource(sessionExpires - DateTimeOffset.UtcNow > TimeSpan.Zero
+                ? sessionExpires - DateTimeOffset.UtcNow : TimeSpan.Zero);
+            return active;
+        }
+    }
+
+    public bool Apply(CancellationTokenSource lease, Func<bool> send)
+    {
+        lock (gate)
+            return active == lease && !lease.IsCancellationRequested && DateTimeOffset.UtcNow < sessionExpires && send();
+    }
+
+    public void Release(CancellationTokenSource lease)
+    {
+        lock (gate)
+        {
+            if (active == lease)
+                active = null;
+            lease.Dispose();
+        }
+    }
+
+    public void Revoke()
+    {
+        lock (gate)
+        {
+            pending = null;
+            inviteHash = null;
+            RevokeSession();
+        }
+    }
+
+    private void RevokeSession()
+    {
+        sessionHash = null;
+        active?.Cancel();
+    }
+
+    private static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    private static string Hash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    private static bool Matches(string? token, string? expected) =>
+        token is { Length: 48 } && expected is not null &&
+        CryptographicOperations.FixedTimeEquals(Convert.FromHexString(Hash(token)), Convert.FromHexString(expected));
+
+    private sealed record Pending(string Hash, string Confirmation, DateTimeOffset Expires, bool Approved);
+}

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace RemoteLink.Companion.Input;
 
@@ -12,7 +13,7 @@ internal static class WindowsInput
 
     public static bool TrySend(InputCommand command)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() || !IsDefaultInputDesktop())
         {
             return false;
         }
@@ -90,6 +91,35 @@ internal static class WindowsInput
 
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern uint SendInput(uint count, [In] NativeInput[] events, int inputSize);
+
+    private static bool IsDefaultInputDesktop()
+    {
+        IntPtr desktop = OpenInputDesktop(0, false, 0x0001);
+        if (desktop == IntPtr.Zero)
+            return false;
+        try
+        {
+            var name = new StringBuilder(64);
+            return GetUserObjectInformation(desktop, 2, name, name.Capacity * sizeof(char), out _) &&
+                string.Equals(name.ToString(), "Default", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            CloseDesktop(desktop);
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
+
+    [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUserObjectInformation(
+        IntPtr handle, int index, [Out] StringBuilder info, int length, out int required);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct NativeInput
