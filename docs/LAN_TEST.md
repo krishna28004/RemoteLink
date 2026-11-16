@@ -5,12 +5,14 @@
 If the Android browser still fails after HTTPS pairing, this mode checks whether TLS is the cause without requiring certificate setup. It sends control traffic unencrypted, so use it only on a trusted private home Wi-Fi network and stop it after testing. Pairing approval is still required. From the RemoteLink project folder, run:
 
 ```powershell
-.\scripts\Start-LanTest-Simple.ps1
+.\scripts\Start-LanTest.ps1
 ```
 
-The default address is `192.168.1.3`. If `ipconfig` shows a different Wi-Fi IPv4 address, run the script with that address, for example `.\scripts\Start-LanTest-Simple.ps1 -Address 192.168.1.25`. On the phone, open the printed `http://.../health` address; if it says `ready`, type `pair` in the PC window, open its full pairing link on the phone, compare the code, then type `approve CODE` on the PC. If the phone connects here, the problem is specifically in the HTTPS/TLS path; if it still fails, read the warning in the PC window and share it.
+The default address is `192.168.1.3`. If `ipconfig` shows a different Wi-Fi IPv4 address, run the script with that address, for example `.\scripts\Start-LanTest.ps1 -Address 192.168.1.25`. On the phone, open the printed `http://.../health` address; if it says `ready`, type `pair` in the PC window, open its full pairing link on the phone, compare the code, then type `approve CODE` on the PC. If the phone connects here, the problem is specifically in the HTTPS/TLS path; if it still fails, read the warning in the PC window and share it.
 
-RemoteLink starts on PC loopback by default. The phone test uses the PC's private IPv4 address and an HTTPS certificate the phone trusts. Use the same Wi-Fi on both devices and a private network that permits connections between clients. The host currently uses an interactive PowerShell console for approvals.
+RemoteLink starts on PC loopback by default. The quick phone test uses the PC's private IPv4 address over HTTP; the separate certificate launcher uses HTTPS. Use the same Wi-Fi on both devices and a private network that permits connections between clients. The host currently uses an interactive PowerShell console for approvals.
+
+The older certificate based launcher is now `scripts/Start-LanTest-Https.ps1`.
 
 ## Prepare the test certificate
 
