@@ -19,7 +19,7 @@ The foundation listens on Windows loopback and exposes a health endpoint.
 ./scripts/Smoke.ps1
 ```
 
-The companion serves the controller at `http://127.0.0.1:5078/`. Type `pair` at the PC console, then compare the confirmation code before approving. For a phone connection, follow the [HTTPS LAN test guide](docs/LAN_TEST.md).
+The companion serves the controller at `http://127.0.0.1:5078/`. Type `pair` at the PC console, then compare the confirmation code before approving. For a phone connection, follow the [HTTPS LAN test guide](docs/LAN_TEST.md). If its control socket fails, the guide includes a temporary HTTP diagnostic launcher.
 
 To run the parser and input mapping checks:
 

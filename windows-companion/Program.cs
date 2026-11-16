@@ -24,14 +24,16 @@ if (!IPAddress.TryParse(settings["Address"] ?? "127.0.0.1", out var address) ||
     throw new InvalidOperationException("RemoteLink:Address requires an explicit IPv4 address.");
 
 bool local = IPAddress.IsLoopback(address);
+bool allowInsecureLan = settings.GetValue("AllowInsecureLan", false);
+bool https = !local && !allowInsecureLan;
 string? certificate = settings["Certificate"];
 string? hostname = settings["Hostname"];
-if (!local && (!IsPrivateAddress(address) || string.IsNullOrWhiteSpace(certificate) ||
-    hostname is null || Uri.CheckHostName(hostname) == UriHostNameType.Unknown ||
-    hostname.Contains(':')))
-    throw new InvalidOperationException("LAN mode requires a private IPv4 address, TLS certificate, and matching DNS name or IPv4 address.");
+if (!local && (!IsPrivateAddress(address) ||
+    (https && (string.IsNullOrWhiteSpace(certificate) || hostname is null ||
+    Uri.CheckHostName(hostname) == UriHostNameType.Unknown || hostname.Contains(':')))))
+    throw new InvalidOperationException("LAN mode requires a private IPv4 address and, unless temporary HTTP test mode is enabled, a TLS certificate and matching DNS name or IPv4 address.");
 
-var origin = new UriBuilder(local ? "http" : "https", local ? address.ToString() : hostname!, port).Uri;
+var origin = new UriBuilder(https ? "https" : "http", local ? address.ToString() : https ? hostname! : address.ToString(), port).Uri;
 string url = origin.GetLeftPart(UriPartial.Authority);
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -39,7 +41,7 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = 4096;
     options.Listen(address, port, endpoint =>
     {
-        if (!local)
+        if (https)
             endpoint.UseHttps(certificate!, settings["CertificatePassword"]);
     });
 });
@@ -70,7 +72,7 @@ app.Use(async (context, next) =>
     context.Response.Headers.CacheControl = "no-store";
     context.Response.Headers.ContentSecurityPolicy =
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; connect-src 'self' " +
-        (local ? "ws" : "wss") + "://" + origin.Authority;
+        (https ? "wss" : "ws") + "://" + origin.Authority;
     context.Response.Headers.XContentTypeOptions = "nosniff";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     await next(context);
@@ -147,6 +149,8 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
 
 app.Lifetime.ApplicationStarted.Register(() =>
 {
+    if (allowInsecureLan)
+        Console.WriteLine("WARNING: temporary unencrypted LAN test mode. Use only on a trusted private Wi-Fi network.");
     Console.WriteLine($"Controller: {url}");
     Console.WriteLine("Commands: pair, approve <code>, deny <code>, revoke, quit");
     new Thread(ReadCommands) { IsBackground = true, Name = "Local approval console" }.Start();
@@ -159,7 +163,7 @@ bool OriginMatches(HttpContext context) =>
 CookieOptions Cookie(TimeSpan? lifetime) => new()
 {
     HttpOnly = true,
-    Secure = !local,
+    Secure = https,
     SameSite = SameSiteMode.Strict,
     Path = "/",
     MaxAge = lifetime
