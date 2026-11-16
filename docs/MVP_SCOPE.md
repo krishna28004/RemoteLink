@@ -1,9 +1,10 @@
 # MVP scope
 
-- One Android Chrome controller and one awake, signed-in and unlocked Windows PC on a reachable local network.
-- Desktop presents a QR link and manual address. The user approves the phone locally and can disconnect or revoke it.
-- Touchpad motion, tap-to-click, dedicated left/right buttons, vertical/horizontal scroll, sensitivity, a keyboard toggle, committed Unicode, common keys, and bounded shortcuts.
-- Accurate connection state, automatic resume after a short interruption, and clear diagnosis when a saved address is unavailable.
-- A Windows companion installer, a local start-at-sign-in preference, and an acceptance test on real hardware.
+- One Android Chrome controller on mobile data and one awake, signed-in and unlocked Windows PC on any internet connection.
+- A hosted HTTPS relay; both devices connect outward. No same-Wi-Fi requirement, router port forwarding, IP entry, or Android certificate installation.
+- PC-displayed QR or code, explicit approval on the PC, revocation, and a clear PC offline state.
+- Touchpad motion, tap-to-click, dedicated left/right buttons, vertical/horizontal scroll, sensitivity, keyboard toggle, committed Unicode, common keys, and bounded shortcuts.
+- Reconnect after brief network interruption; measure latency and data use on mobile data.
+- Windows companion installer, start-at-sign-in preference, and real-device acceptance on separate networks.
 
-File browsing, transfer, media, automation, WAN access, Bluetooth, streaming, and multiple controllers follow the MVP if users request them. Phase Four's first milestone is movement on a trusted test connection. Public distribution depends on acceptable Android TLS onboarding and end-to-end verification.
+File browsing and transfer, media, automation, Bluetooth, streaming, and multiple controllers follow the first remote-control milestone. Current code is a LAN prototype, not this internet MVP.
