@@ -152,8 +152,9 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
         context.Response.StatusCode = duplicate ? 409 : 401;
         return;
     }
-    app.Logger.LogInformation("Accepted the approved phone WebSocket.");
-    await ControlChannel.Run(context, pairing, lease);
+    Console.WriteLine("Phone connected.");
+    try { await ControlChannel.Run(context, pairing, lease); }
+    finally { Console.WriteLine("Phone disconnected."); }
 });
 
 app.Lifetime.ApplicationStarted.Register(() =>
