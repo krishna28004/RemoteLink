@@ -19,8 +19,12 @@ The foundation listens on Windows loopback and exposes a health endpoint.
 ./scripts/Smoke.ps1
 ```
 
-The companion has a protocol parser and Windows input adapter. The health endpoint does not accept remote input. To run the parser and input mapping checks:
+The companion serves the controller at `http://127.0.0.1:5078/`. Type `pair` at the PC console, then compare the confirmation code before approving. For a phone connection, follow the [HTTPS LAN test guide](docs/LAN_TEST.md).
+
+To run the parser and input mapping checks:
 
 ```powershell
 dotnet run --project tests/ProtocolChecks
 ```
+
+After building the companion, `node scripts/PairingCheck.mjs dotnet 5088 --web` checks pairing, the controller assets, and socket reconnection without sending live input.
