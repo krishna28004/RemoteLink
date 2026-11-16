@@ -25,9 +25,10 @@ async function waitFor(pattern) {
   throw new Error("Timed out waiting for companion output: " + pattern);
 }
 
-function request(path, { method = "GET", cookie, body, source = origin } = {}) {
+function request(path, { method = "GET", cookie, token, body, source = origin } = {}) {
   const headers = { Origin: source };
   if (cookie) headers.Cookie = cookie;
+  if (token) headers.Authorization = "Bearer " + token;
   if (body) headers["Content-Type"] = "application/json";
   return fetch(origin + path, { method, headers, body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(3000) });
@@ -119,9 +120,12 @@ try {
   await waitFor(/Phone approved/);
   poll = await post("/api/v1/pair/status", { cookie: proof });
   const session = cookieFrom(poll, "remotelink_session");
-  assert.equal((await poll.json()).state, "approved");
+  const { state: approvedState, session: browserSession } = await poll.json();
+  assert.equal(approvedState, "approved");
+  assert.equal(browserSession.length, 48);
+  assert.equal((await request("/api/v1/session", { token: browserSession })).status, 204);
   assert.equal((await upgrade(session, "https://other.example")).code, 403);
-  const ticketResponse = await post("/api/v1/control-ticket", { cookie: session });
+  const ticketResponse = await post("/api/v1/control-ticket", { token: browserSession });
   assert.equal(ticketResponse.status, 200);
   const { ticket } = await ticketResponse.json();
   const connection = await upgrade(undefined, origin, ticket);

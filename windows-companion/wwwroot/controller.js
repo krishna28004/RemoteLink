@@ -15,6 +15,7 @@ if (invitation) history.replaceState(null, "", location.pathname);
 let socket;
 let opening = false;
 let approved = false;
+let sessionToken;
 let ready = false;
 let stopped = false;
 let retry;
@@ -40,8 +41,11 @@ function send(type, fields = {}) {
   return true;
 }
 
-const request = (path, options = {}) =>
-  fetch(path, { ...options, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000) });
+const request = (path, options = {}) => {
+  const headers = new Headers(options.headers);
+  if (sessionToken) headers.set("Authorization", "Bearer " + sessionToken);
+  return fetch(path, { ...options, headers, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000) });
+};
 
 async function pair() {
   if (invitation) {
@@ -61,10 +65,11 @@ async function pair() {
   for (let count = 0; count < 120; count++) {
     const res = await request("/api/v1/pair/status", { method: "POST" });
     if (!res.ok) throw new Error("Pairing check failed");
-    const { state } = await res.json();
+    const { state, session } = await res.json();
     if (state !== "pending") {
       confirmation.hidden = true;
       if (state === "approved") {
+        sessionToken = session;
         approved = true;
         openSocket();
       } else {

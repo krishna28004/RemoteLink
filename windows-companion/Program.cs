@@ -84,7 +84,7 @@ app.UseRateLimiter();
 
 app.MapGet("/health", () => Results.Json(new { status = "ready", protocol = 1 }));
 app.MapGet("/api/v1/session", (HttpContext context) =>
-    pairing.IsApproved(context.Request.Cookies[sessionCookie]) ? Results.NoContent() : Results.Unauthorized());
+    pairing.IsApproved(SessionCredential(context)) ? Results.NoContent() : Results.Unauthorized());
 
 app.MapPost("/api/v1/pair", async (HttpContext context) =>
 {
@@ -118,13 +118,13 @@ app.MapPost("/api/v1/pair/status", (HttpContext context) =>
         context.Response.Cookies.Delete(pendingCookie, Cookie(null));
     if (result.Session is not null)
         context.Response.Cookies.Append(sessionCookie, result.Session, Cookie(TimeSpan.FromHours(8)));
-    return Results.Ok(new { state = result.State });
+    return Results.Ok(new { state = result.State, session = result.Session });
 });
 
 app.MapPost("/api/v1/control-ticket", (HttpContext context) =>
 {
     if (!OriginMatches(context)) return Results.StatusCode(403);
-    string? ticket = pairing.IssueControlTicket(context.Request.Cookies[sessionCookie]);
+    string? ticket = pairing.IssueControlTicket(SessionCredential(context));
     return ticket is null ? Results.Unauthorized() : Results.Ok(new { ticket });
 });
 app.MapGet("/ws/v1/control", async (HttpContext context) =>
@@ -166,6 +166,12 @@ app.Lifetime.ApplicationStarted.Register(() =>
 });
 app.Run();
 
+string? SessionCredential(HttpContext context)
+{
+    string authorization = context.Request.Headers.Authorization.ToString();
+    return authorization.StartsWith("Bearer ", StringComparison.Ordinal)
+        ? authorization[7..] : context.Request.Cookies[sessionCookie];
+}
 bool OriginMatches(HttpContext context) =>
     string.Equals(context.Request.Headers.Origin.ToString(), url, StringComparison.Ordinal);
 
