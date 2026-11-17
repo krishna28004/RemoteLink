@@ -98,6 +98,45 @@ class RemoteLinkLanClient {
     throw StateError('Pairing timed out. Show a fresh QR code on the PC.');
   }
 
+  Future<String> registerPhone({
+    required String name,
+    required String publicKey,
+  }) async {
+    final session = _session;
+    if (session == null) throw StateError('Approve this phone first.');
+    final response = await _post(
+      '/api/v1/device/register',
+      bearer: session,
+      body: {'name': name, 'publicKey': publicKey},
+    );
+    final id = response['id'];
+    if (id is! String || !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id)) {
+      throw const FormatException('PC returned an invalid device identity.');
+    }
+    return id;
+  }
+
+  Future<void> authenticateDevice({
+    required String id,
+    required Future<String> Function(String nonce) signChallenge,
+  }) async {
+    final challenge = await _post('/api/v1/device/challenge', body: {'id': id});
+    final nonce = challenge['nonce'];
+    if (nonce is! String || nonce.isEmpty) {
+      throw const FormatException('PC returned an invalid login challenge.');
+    }
+    final signature = await signChallenge(nonce);
+    final response = await _post(
+      '/api/v1/device/session',
+      body: {'id': id, 'nonce': nonce, 'signature': signature},
+    );
+    final session = response['session'];
+    if (session is! String || session.isEmpty) {
+      throw const FormatException('PC did not issue a new session.');
+    }
+    _session = session;
+  }
+
   Future<void> connect() async {
     final session = _session;
     if (session == null) throw StateError('Approve this phone first.');

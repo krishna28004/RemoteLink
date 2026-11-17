@@ -4,6 +4,11 @@ import 'dart:io';
 class PairingLink {
   PairingLink._(this.origin, this.invitation, this.trustedCertificatePem);
 
+  factory PairingLink.trusted({
+    required Uri origin,
+    required List<int>? trustedCertificatePem,
+  }) => PairingLink._(origin, '', trustedCertificatePem);
+
   final Uri origin;
   final String invitation;
   final List<int>? trustedCertificatePem;

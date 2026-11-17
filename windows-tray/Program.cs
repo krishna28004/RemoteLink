@@ -351,22 +351,22 @@ internal sealed class TrayContext : ApplicationContext
         using var generator = new QRCodeGenerator();
         using var qrData = generator.CreateQrCode(link, QRCodeGenerator.ECCLevel.M);
         using var qr = new QRCode(qrData);
-        var qrImage = qr.GetGraphic(5);
-        var dialog = new Form { Text = "Pair Device", Width = 480, Height = 455,
+        var qrImage = qr.GetGraphic(4);
+        var dialog = new Form { Text = "Pair Device", Width = 640, Height = 655,
             StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, TopMost = true };
         dialog.Controls.Add(new Label { Text = "Scan with your phone camera within 2 minutes:",
-            Left = 16, Top = 12, Width = 430 });
+            Left = 16, Top = 12, Width = 590 });
         dialog.Controls.Add(new PictureBox { Image = qrImage, Left = 112, Top = 44,
-            Width = 256, Height = 256, SizeMode = PictureBoxSizeMode.CenterImage,
+            Width = 400, Height = 400, SizeMode = PictureBoxSizeMode.Zoom,
             AccessibleName = "Pairing QR code",
             BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle });
         dialog.Controls.Add(new Label { Text = link.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 ? "Temporary HTTP preview: use only on trusted private Wi-Fi."
                 : "Compare the approval code on your phone and PC.",
-            Left = 16, Top = 311, Width = 430 });
-        dialog.Controls.Add(new TextBox { Text = link, ReadOnly = true, Left = 16, Top = 340, Width = 430 });
-        var copy = new Button { Text = "Copy link", Left = 16, Top = 376, Width = 100 };
+            Left = 16, Top = 456, Width = 590 });
+        dialog.Controls.Add(new TextBox { Text = link, ReadOnly = true, Left = 16, Top = 484, Width = 590 });
+        var copy = new Button { Text = "Copy link", Left = 16, Top = 520, Width = 100 };
         copy.Click += (_, _) => Clipboard.SetText(link);
         dialog.Controls.Add(copy);
         pairingDialog = dialog;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The native Flutter Android app now remembers approved PCs using encrypted Android secure storage, registers a persistent P-256 identity, signs fresh single-use login challenges, and reconnects from a saved-PC list without another QR. The new key/signature format was verified directly with .NET ECDSA. The current app reconnects to the saved LAN HTTPS address; public presence/routing remains incomplete.
+- Increased the Windows Pair Device QR display to a 400-pixel zoomed image so the certificate-bearing pairing QR is not clipped on screen.
+- Added all special keys already accepted by the Windows input validator to the Android keyboard, and removed the Flutter debug ribbon from the app screen.
 - Fixed native Android LAN TLS pairing: the temporary Windows pairing QR now includes its public local CA certificate, and Android uses that certificate as the explicit trust anchor instead of relying on Android user-installed CAs that Dart `HttpClient` does not honor. TLS validation remains enabled and scoped to that client connection.
 - Added optimized Android release-mode APK builds. The ABI-specific ARM64 test APK is 22.8 MiB, compared with the 168.49 MiB universal debug APK; release signing is still for development, not public distribution.
 - Fixed Android rejecting valid Windows pairing QR codes: Windows invitations use 48 hexadecimal characters, and the Flutter parser now validates that exact token length.
