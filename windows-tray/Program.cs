@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using QRCoder;
 using RemoteLink.Companion;
 
 namespace RemoteLink.Tray;
@@ -75,6 +76,8 @@ internal sealed class TrayContext : ApplicationContext
     private string? startupProblem;
     private string? controlProblem;
     private string? lastControlEvent;
+    private string? lastControlHandshake;
+    private string? lastWebSocketFailure;
     private readonly bool tailscaleMode =
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RemoteLink__TailscaleHost"));
 
@@ -165,6 +168,8 @@ internal sealed class TrayContext : ApplicationContext
         startupProblem = null;
         controlProblem = null;
         lastControlEvent = null;
+        lastControlHandshake = null;
+        lastWebSocketFailure = null;
         pairingPaused = false;
         string packaged = Path.Combine(AppContext.BaseDirectory, "companion", "RemoteLink.Companion.dll");
         string developer = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
@@ -273,8 +278,14 @@ internal sealed class TrayContext : ApplicationContext
             else if (line.StartsWith("Control error: ", StringComparison.Ordinal))
             {
                 controlProblem = line["Control error: ".Length..];
+                lastWebSocketFailure = controlProblem;
                 lastControlEvent = controlProblem;
                 SetStatus("Control link rejected");
+            }
+            else if (line.StartsWith("Control handshake: ", StringComparison.Ordinal))
+            {
+                lastControlHandshake = line["Control handshake: ".Length..];
+                if (lastControlHandshake == "Ready frame sent.") lastWebSocketFailure = null;
             }
             else if (line.StartsWith("Control diagnostic: ", StringComparison.Ordinal))
             {
@@ -337,18 +348,32 @@ internal sealed class TrayContext : ApplicationContext
     private void ShowLink(string link)
     {
         pairingDialog?.Close();
-        var dialog = new Form { Text = "Pair Device", Width = 480, Height = 165,
+        using var generator = new QRCodeGenerator();
+        using var qrData = generator.CreateQrCode(link, QRCodeGenerator.ECCLevel.M);
+        using var qr = new QRCode(qrData);
+        var qrImage = qr.GetGraphic(5);
+        var dialog = new Form { Text = "Pair Device", Width = 480, Height = 455,
             StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, TopMost = true };
-        dialog.Controls.Add(new Label { Text = "Open this link on the phone within 2 minutes:", Left = 16, Top = 12, Width = 430 });
-        dialog.Controls.Add(new TextBox { Text = link, ReadOnly = true, Left = 16, Top = 42, Width = 430 });
-        var copy = new Button { Text = "Copy link", Left = 16, Top = 78, Width = 100 };
+        dialog.Controls.Add(new Label { Text = "Scan with your phone camera within 2 minutes:",
+            Left = 16, Top = 12, Width = 430 });
+        dialog.Controls.Add(new PictureBox { Image = qrImage, Left = 112, Top = 44,
+            Width = 256, Height = 256, SizeMode = PictureBoxSizeMode.CenterImage,
+            AccessibleName = "Pairing QR code",
+            BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle });
+        dialog.Controls.Add(new Label { Text = link.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                ? "Temporary HTTP preview: use only on trusted private Wi-Fi."
+                : "Compare the approval code on your phone and PC.",
+            Left = 16, Top = 311, Width = 430 });
+        dialog.Controls.Add(new TextBox { Text = link, ReadOnly = true, Left = 16, Top = 340, Width = 430 });
+        var copy = new Button { Text = "Copy link", Left = 16, Top = 376, Width = 100 };
         copy.Click += (_, _) => Clipboard.SetText(link);
         dialog.Controls.Add(copy);
         pairingDialog = dialog;
         dialog.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(pairingDialog, dialog)) pairingDialog = null;
+            qrImage.Dispose();
             dialog.Dispose();
         };
         dialog.Show();
@@ -526,8 +551,10 @@ internal sealed class TrayContext : ApplicationContext
         string controller = url ?? "Companion has not reported a controller address.";
         string recent = lastControlEvent ?? "No control request or rejection has reached this companion yet.";
         ShowNotice($"Package: {AppContext.BaseDirectory}\nStatus: {status.Text}\nController: {controller}\n" +
+            $"WebSocket request: {lastControlHandshake ?? "Not observed by this companion yet."}\n" +
+            $"Last WebSocket failure: {lastWebSocketFailure ?? "No server rejection recorded."}\n" +
             $"Last control event: {recent}\n" +
-            (controlProblem ?? startupProblem ?? "Check that the phone opened this exact HTTPS address without a certificate warning."));
+            (controlProblem ?? startupProblem ?? "Use the phone diagnostics to compare transport and timing."));
     }
 
     private static void ShowNotice(string message) =>
