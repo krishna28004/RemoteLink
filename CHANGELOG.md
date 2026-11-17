@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added the initial native Flutter/Dart Android controller: invitation QR scanning, HTTPS invitation validation, approval polling, WSS control, touchpad, clicks, two-finger scrolling, and basic keyboard input. Flutter analysis and pairing-link unit tests pass; the Android debug APK builds. Saved-PC reconnect and persistent Android identity remain incomplete.
+- The Windows Pair Device dialog now shows a locally generated QR code for its existing two-minute invitation, with the copyable link retained as a fallback. No pairing URL is sent to an external QR service.
+- Phone diagnostics now reset timing and motion counters for each connection, label WebSocket heartbeat RTT separately from HTTPS request RTT, and report the WebSocket send-buffer peak. WebSocket heartbeat samples every two seconds with at most one ping outstanding.
+- Route local WSS requests for both HTTP/1.1 GET and HTTP/2 CONNECT. The Android request reached the ASP.NET pipeline without an endpoint event, consistent with the former GET-only route missing CONNECT; the server now logs which method reached it. An isolated authenticated HTTP/2 handshake and ping test passes.
+- Require both the approved browser session and a one-use ticket for local WSS input. Connection Details now retains the last WebSocket failure after HTTPS fallback starts and shows whether the upgrade and ready frame succeeded.
+- Added a privacy-safe WebSocket handshake stage indicator to Windows Connection Details, so Android WSS failure can be separated from an endpoint rejection. Corrected clamped relative pointer movement to retain unsent displacement.
+- Added an optional local connection diagnostics panel showing active transport, pointer sampling, coalescing, drops, queue depth, HTTP acknowledgements, round-trip timing and server processing timing. Congestion now reports failed click/key delivery instead of hiding it.
 - The local Android controller now tries an authenticated HTTPS input channel when its secure WebSocket cannot connect. It shares the existing input parser, rate limits, and exclusive pairing lease. The tray shows when this fallback is connected; Android behavior still needs a real-phone test.
 - Added phone-to-tray diagnostics that distinguish an HTTPS page failure from a WebSocket failure before the control endpoint.
 - The tray now warns when an older RemoteLink instance already owns the single-instance lock, showing its running package path. Connection Details now shows the active package, controller address, status, and latest control event instead of generic advice alone.
