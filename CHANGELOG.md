@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed native Android LAN TLS pairing: the temporary Windows pairing QR now includes its public local CA certificate, and Android uses that certificate as the explicit trust anchor instead of relying on Android user-installed CAs that Dart `HttpClient` does not honor. TLS validation remains enabled and scoped to that client connection.
+- Added optimized Android release-mode APK builds. The ABI-specific ARM64 test APK is 22.8 MiB, compared with the 168.49 MiB universal debug APK; release signing is still for development, not public distribution.
 - Fixed Android rejecting valid Windows pairing QR codes: Windows invitations use 48 hexadecimal characters, and the Flutter parser now validates that exact token length.
 - Added the initial native Flutter/Dart Android controller: invitation QR scanning, HTTPS invitation validation, approval polling, WSS control, touchpad, clicks, two-finger scrolling, and basic keyboard input. Flutter analysis and pairing-link unit tests pass; the Android debug APK builds. Saved-PC reconnect and persistent Android identity remain incomplete.
 - The Windows Pair Device dialog now shows a locally generated QR code for its existing two-minute invitation, with the copyable link retained as a fallback. No pairing URL is sent to an external QR service.

@@ -6,12 +6,19 @@ import 'pairing_link.dart';
 
 class RemoteLinkLanClient {
   RemoteLinkLanClient(this.link, {required this.onStatus}) {
+    final pinnedRoot = link.trustedCertificatePem;
+    _http = HttpClient(
+      context: pinnedRoot == null
+          ? null
+          : (SecurityContext(withTrustedRoots: false)
+              ..setTrustedCertificatesBytes(pinnedRoot)),
+    );
     _http.connectionTimeout = const Duration(seconds: 6);
   }
 
   final PairingLink link;
   void Function(String) onStatus;
-  final HttpClient _http = HttpClient();
+  late final HttpClient _http;
   WebSocket? _socket;
   Timer? _heartbeat;
   String? _pendingCookie;
@@ -78,10 +85,7 @@ class RemoteLinkLanClient {
     onStatus('Compare code $confirmation on your PC and approve this phone.');
     for (var attempt = 0; attempt < 120 && !_closed; attempt++) {
       await Future<void>.delayed(const Duration(seconds: 1));
-      final status = await _post(
-        '/api/v1/pair/status',
-        cookie: _pendingCookie,
-      );
+      final status = await _post('/api/v1/pair/status', cookie: _pendingCookie);
       final state = status['state'];
       if (state == 'pending') continue;
       if (state == 'approved' && status['session'] is String) {
@@ -103,7 +107,9 @@ class RemoteLinkLanClient {
     if (ticket is! String || ticket.isEmpty) {
       throw const FormatException('PC did not issue a control ticket.');
     }
-    final address = link.origin.resolve('/ws/v1/control').replace(scheme: 'wss');
+    final address = link.origin
+        .resolve('/ws/v1/control')
+        .replace(scheme: 'wss');
     final socket = await WebSocket.connect(
       address.toString(),
       protocols: ['remotelink.v1', 'ticket.$ticket'],

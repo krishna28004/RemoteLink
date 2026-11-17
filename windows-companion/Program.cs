@@ -56,6 +56,22 @@ if (localTls)
         throw new InvalidOperationException("LAN certificate must have a private key, be valid now, and match the configured host name or IP address.");
 }
 
+string? pairingTrustAnchor = null;
+if (localTls)
+{
+    string publicCa = Path.Combine(Path.GetDirectoryName(certificate!)!, "remotelink-test-ca.cer");
+    if (File.Exists(publicCa))
+    {
+        using var authority = X509CertificateLoader.LoadCertificateFromFile(publicCa);
+        bool isCertificateAuthority = authority.Extensions.OfType<X509BasicConstraintsExtension>()
+            .Any(extension => extension.CertificateAuthority);
+        if (!isCertificateAuthority || authority.SubjectName.RawData.AsSpan().SequenceEqual(authority.IssuerName.RawData) == false ||
+            DateTime.UtcNow < authority.NotBefore.ToUniversalTime() || DateTime.UtcNow > authority.NotAfter.ToUniversalTime())
+            throw new InvalidOperationException("The pairing CA certificate is invalid or expired.");
+        pairingTrustAnchor = Convert.ToBase64String(authority.RawData).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+}
+
 var origin = tailscale
     ? new UriBuilder("https", tailscaleHost!, tailscalePort).Uri
     : new UriBuilder(https ? "https" : "http", localTls ? hostname! : address.ToString(), port).Uri;
@@ -92,11 +108,20 @@ const string sessionCookie = "remotelink_session";
 
 app.Use(async (context, next) =>
 {
+    // Log only the stage reached, never the pairing cookie or one-use socket ticket.
+    // This distinguishes a failed browser/TLS upgrade from an endpoint rejection.
+    if (string.Equals(context.Request.Path.Value, "/ws/v1/control", StringComparison.OrdinalIgnoreCase))
+        Console.WriteLine("Control handshake: WebSocket " +
+            (HttpMethods.IsConnect(context.Request.Method) ? "CONNECT" :
+                HttpMethods.IsGet(context.Request.Method) ? "GET" : "other method") +
+            " reached the companion HTTP pipeline.");
     if (!string.Equals(context.Request.Host.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
         (context.Request.Host.Port ?? (https ? 443 : 80)) != origin.Port ||
         (tailscale && (!string.Equals(context.Request.Headers["X-Forwarded-Proto"], "https", StringComparison.Ordinal) ||
             context.Request.Headers.ContainsKey("Tailscale-Funnel-Request"))))
     {
+        if (string.Equals(context.Request.Path.Value, "/ws/v1/control", StringComparison.OrdinalIgnoreCase))
+            Console.WriteLine("Control error: WebSocket request used a different host or port than the controller address.");
         context.Response.StatusCode = 400;
         return;
     }
@@ -219,7 +244,12 @@ app.MapPost("/api/v1/control-http/input", async (HttpContext context) =>
     if (!context.Request.HasJsonContentType()) return Results.StatusCode(415);
     using var buffer = new MemoryStream();
     await context.Request.Body.CopyToAsync(buffer, context.RequestAborted);
-    return httpsFallback.Receive(credential, buffer.ToArray()) switch
+    var processing = System.Diagnostics.Stopwatch.StartNew();
+    var inputResult = httpsFallback.Receive(credential, buffer.ToArray());
+    processing.Stop();
+    context.Response.Headers["Server-Timing"] =
+        "input;dur=" + processing.Elapsed.TotalMilliseconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+    return inputResult switch
     {
         InputResult.Accepted or InputResult.Pong => Results.NoContent(),
         InputResult.InputUnavailable => Results.StatusCode(423),
@@ -235,7 +265,10 @@ app.MapPost("/api/v1/control-http/stop", (HttpContext context) =>
     httpsFallback.Stop(SessionCredential(context));
     return Results.NoContent();
 });
-app.MapGet("/ws/v1/control", async (HttpContext context) =>
+// Chrome can negotiate WebSockets over HTTP/2, which uses CONNECT instead of GET.
+// Restrict this endpoint to the two WebSocket methods; both still require a
+// valid browser session, one-use ticket, and the existing input lease.
+app.MapMethods("/ws/v1/control", ["GET", "CONNECT"], async (HttpContext context) =>
 {
     if (!OriginMatches(context))
     {
@@ -252,12 +285,25 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
     string? ticket = context.Request.Headers.SecWebSocketProtocol.ToString()
         .Split(',', StringSplitOptions.TrimEntries)
         .FirstOrDefault(value => value.StartsWith("ticket.", StringComparison.Ordinal))?[7..];
-    var lease = pairing.Connect(context.Request.Cookies[sessionCookie], ticket, out bool duplicate);
+    string? browserSession = context.Request.Cookies[sessionCookie];
+    if (!pairing.IsApproved(browserSession))
+    {
+        Console.WriteLine("Control error: WebSocket request has no approved browser session cookie.");
+        context.Response.StatusCode = 401;
+        return;
+    }
+    if (ticket is null)
+    {
+        Console.WriteLine("Control error: WebSocket request has no one-use upgrade ticket.");
+        context.Response.StatusCode = 401;
+        return;
+    }
+    var lease = pairing.Connect(browserSession, ticket, out bool duplicate);
     if (lease is null)
     {
         Console.WriteLine(duplicate
             ? "Control error: Another RemoteLink tab or device is still connected. Close it and retry."
-            : "Control error: The approval expired or control is paused. Choose Resume if paused and open a fresh pairing link.");
+            : "Control error: The one-use WebSocket ticket expired or was already used.");
         context.Response.StatusCode = duplicate ? 409 : 401;
         return;
     }
@@ -305,7 +351,8 @@ void ReadCommands()
         switch (parts[0].ToLowerInvariant())
         {
             case "pair":
-                Console.WriteLine($"Pairing link: {url}/#pair={pairing.Open()}");
+                string ca = pairingTrustAnchor is null ? string.Empty : $"&ca={pairingTrustAnchor}";
+                Console.WriteLine($"Pairing link: {url}/#pair={pairing.Open()}{ca}");
                 break;
             case "approve" when parts.Length == 2:
                 Console.WriteLine(pairing.Approve(parts[1]) ? "Phone approved." : "No matching pending request.");

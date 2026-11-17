@@ -1,16 +1,22 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remotelink_android/core/pairing_link.dart';
 
 void main() {
   const invitation = 'A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4';
+  final publicCa = base64Url
+      .encode(List<int>.generate(512, (index) => index % 256))
+      .replaceAll('=', '');
 
   test('parses the Windows HTTPS invitation link', () {
     final link = PairingLink.parse(
-      'https://192.168.1.3:5078/#pair=$invitation',
+      'https://192.168.1.3:5078/#pair=$invitation&ca=$publicCa',
     );
 
     expect(link.origin.toString(), 'https://192.168.1.3:5078');
     expect(link.invitation, invitation);
+    expect(link.trustedCertificatePem, isNotNull);
   });
 
   test('rejects unencrypted links and loopback addresses', () {
@@ -25,13 +31,24 @@ void main() {
   });
 
   test('rejects malformed or non-pairing QR content', () {
-    expect(() => PairingLink.parse('https://remotelink.example/'), throwsFormatException);
+    expect(
+      () => PairingLink.parse('https://remotelink.example/'),
+      throwsFormatException,
+    );
     expect(
       () => PairingLink.parse('https://192.168.1.3:5078/#pair=short'),
       throwsFormatException,
     );
     expect(
-      () => PairingLink.parse('https://user@192.168.1.3:5078/#pair=$invitation'),
+      () =>
+          PairingLink.parse('https://user@192.168.1.3:5078/#pair=$invitation'),
+      throwsFormatException,
+    );
+  });
+
+  test('requires a QR certificate for a private LAN address', () {
+    expect(
+      () => PairingLink.parse('https://192.168.1.3:5078/#pair=$invitation'),
       throwsFormatException,
     );
   });

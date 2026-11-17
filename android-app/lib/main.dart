@@ -85,7 +85,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
       if (mounted) {
         setState(() {
           _status = error.toString().contains('CERTIFICATE_VERIFY_FAILED')
-              ? 'Android does not trust the PC certificate. Check certificate setup and the PC address.'
+              ? (link.trustedCertificatePem != null
+                  ? 'The PC certificate did not match this QR. Restart the latest RemoteLink tray on Windows and scan a fresh pairing QR.'
+                  : 'Secure certificate validation failed. Check the PC address and scan a fresh pairing QR.')
               : 'Connection failed: $error';
         });
       }
