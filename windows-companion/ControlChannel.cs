@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
-using System.Text.Json;
 using RemoteLink.Companion.Input;
 
 namespace RemoteLink.Companion;
@@ -23,10 +21,7 @@ internal static class ControlChannel
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, context.RequestAborted);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
             var buffer = new byte[4096];
-            var window = Stopwatch.StartNew();
-            int count = 0;
-            int discrete = 0;
-            bool unavailableSent = false;
+            var input = new ControlInputSession(command => pairing.Apply(lease, () => WindowsInput.TrySend(command)));
             await socket.SendAsync(Ready.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
 
             while (!deadline.IsCancellationRequested)
@@ -54,40 +49,21 @@ internal static class ControlChannel
                     used += result.Count;
                 } while (!result.EndOfMessage);
 
-                if (window.Elapsed >= TimeSpan.FromSeconds(1))
+                switch (input.Receive(buffer.AsMemory(0, used)))
                 {
-                    window.Restart();
-                    count = discrete = 0;
-                }
-                if (++count > 120)
-                {
-                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "rate-limit", deadline.Token);
-                    return;
-                }
-                var message = buffer.AsMemory(0, used);
-                if (IsPing(message))
-                {
-                    deadline.CancelAfter(TimeSpan.FromSeconds(12));
-                    await socket.SendAsync(Pong.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
-                    continue;
-                }
-
-                if (!InputCommand.TryParse(message, out var command) ||
-                    (command.Kind is not InputKind.Move and not InputKind.Scroll && ++discrete > 30))
-                {
-                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "invalid-input", deadline.Token);
-                    return;
-                }
-
-                var sent = pairing.Apply(lease, () => WindowsInput.TrySend(command));
-                if (!sent && !unavailableSent && !deadline.IsCancellationRequested)
-                {
-                    unavailableSent = true;
-                    await socket.SendAsync(InputUnavailable.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
-                }
-                else if (sent)
-                {
-                    unavailableSent = false;
+                    case InputResult.Pong:
+                        deadline.CancelAfter(TimeSpan.FromSeconds(12));
+                        await socket.SendAsync(Pong.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
+                        break;
+                    case InputResult.Invalid:
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "invalid-input", deadline.Token);
+                        return;
+                    case InputResult.RateLimited:
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "rate-limit", deadline.Token);
+                        return;
+                    case InputResult.InputUnavailable when !deadline.IsCancellationRequested:
+                        await socket.SendAsync(InputUnavailable.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
+                        break;
                 }
             }
         }
@@ -101,6 +77,4 @@ internal static class ControlChannel
         }
     }
 
-    private static bool IsPing(ReadOnlyMemory<byte> payload) =>
-        payload.Span.SequenceEqual("""{"v":1,"type":"ping"}"""u8);
 }

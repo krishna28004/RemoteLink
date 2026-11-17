@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>RemoteLink</title>
+  <link rel="manifest" href="/app.webmanifest">
   <link rel="stylesheet" href="/controller.css">
   <script src="/controller.js" type="module"></script>
 </head>
@@ -16,7 +17,7 @@
     </header>
     <section id="pairing">
       <h2>Pair with your PC</h2>
-      <p>Type <kbd>pair</kbd> in the RemoteLink window on Windows and open the link it shows.</p>
+      <p>On Windows, right-click the RemoteLink icon near the clock, choose Pair Device, and open the new link on this phone.</p>
       <p id="confirmation" hidden></p>
     </section>
     <section id="controller" hidden aria-label="PC controls">
@@ -46,6 +47,7 @@
       </footer>
     </section>
     <button id="connect" type="button" hidden>Connect</button>
+    <button id="install" type="button" hidden>Install RemoteLink</button>
   </main>
 </body>
 </html>

@@ -1,0 +1,353 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.RateLimiting;
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+var config = builder.Configuration.GetSection("RemoteLink");
+var provision = Secret("ProvisionKey");
+var turnSecret = Secret("TurnSecret");
+if (provision == turnSecret) throw new InvalidOperationException("Use different provisioning and TURN secrets.");
+string turnHost = config["TurnHost"] ?? "";
+if (Uri.CheckHostName(turnHost) != UriHostNameType.Dns)
+    throw new InvalidOperationException("Configure RemoteLink__TurnHost.");
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = 64 * 1024;
+    options.ListenLocalhost(config.GetValue("SignalingPort", 5090));
+});
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    options.AddFixedWindowLimiter("create", limit =>
+    {
+        limit.PermitLimit = 30;
+        limit.Window = TimeSpan.FromMinutes(1);
+    });
+    options.AddFixedWindowLimiter("identity", limit =>
+    {
+        limit.PermitLimit = 60;
+        limit.Window = TimeSpan.FromMinutes(1);
+    });
+});
+var app = builder.Build();
+var rooms = new RoomTable();
+var connections = new ConnectionMailbox();
+var deviceRegistry = new DeviceRegistry(config["RegistryPath"] ?? Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "signaling-devices.json"));
+const string desktopOrigin = "https://remotelink-pc.invalid";
+bool desktopPilot = config.GetValue("EnableDesktopPilot", false);
+string browserOrigin = config["BrowserOrigin"] ?? $"http://127.0.0.1:{config.GetValue("SignalingPort", 5090)}";
+if (!Uri.TryCreate(browserOrigin, UriKind.Absolute, out var browserUri) ||
+    browserOrigin != browserUri.GetLeftPart(UriPartial.Authority) ||
+    (browserUri.Scheme != "https" && !(browserUri.Scheme == "http" && browserUri.IsLoopback)))
+    throw new InvalidOperationException("Set RemoteLink__BrowserOrigin to an HTTPS origin or local development origin.");
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers.ContentSecurityPolicy =
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; " +
+        "connect-src 'self' " + (browserUri.Scheme == "https" ? "wss://" : "ws://") + browserUri.Authority;
+    if (desktopPilot && context.Request.Headers.Origin.ToString() == desktopOrigin &&
+        context.Request.Path.StartsWithSegments("/v1/rooms"))
+    {
+        context.Response.Headers.AccessControlAllowOrigin = desktopOrigin;
+        context.Response.Headers.Vary = "Origin";
+        if (HttpMethods.IsOptions(context.Request.Method))
+        {
+            context.Response.Headers.AccessControlAllowMethods = "GET, POST";
+            context.Response.Headers.AccessControlAllowHeaders = "Authorization";
+            context.Response.StatusCode = 204;
+            return;
+        }
+    }
+    await next(context);
+});
+app.UseRateLimiter();
+app.UseWebSockets();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+app.MapPost("/v1/devices/pc/challenge", (IdentityRequest body) =>
+{
+    var result = deviceRegistry.BeginPc(body.DeviceId ?? "", body.PublicKey ?? "");
+    return result.Status switch
+    {
+        RegistryStatus.Ok => Results.Ok(new { nonce = result.Nonce }),
+        RegistryStatus.Conflict => Results.Conflict(),
+        RegistryStatus.Invalid => Results.BadRequest(),
+        _ => Results.Unauthorized()
+    };
+}).RequireRateLimiting("identity");
+app.MapPost("/v1/devices/pc/complete", (IdentityProof body) =>
+{
+    var result = deviceRegistry.CompletePc(body.DeviceId ?? "", body.Nonce ?? "", body.Signature ?? "", out var credential);
+    return result.Status == RegistryStatus.Ok ? Results.Ok(new { credential }) : Results.Unauthorized();
+}).RequireRateLimiting("identity");
+app.MapPost("/v1/devices/phone/challenge", (PhoneIdentityRequest body) =>
+{
+    var result = deviceRegistry.BeginPhone(body.PcId ?? "", body.DeviceId ?? "", body.PublicKey ?? "");
+    return result.Status == RegistryStatus.Ok ? Results.Ok(new { nonce = result.Nonce }) : Results.Unauthorized();
+}).RequireRateLimiting("identity");
+app.MapPost("/v1/devices/phone/complete", (PhoneIdentityProof body) =>
+{
+    var result = deviceRegistry.CompletePhone(body.PcId ?? "", body.DeviceId ?? "", body.Nonce ?? "", body.Signature ?? "", out var credential);
+    return result.Status == RegistryStatus.Ok ? Results.Ok(new { credential }) : Results.Unauthorized();
+}).RequireRateLimiting("identity");
+app.MapPost("/v1/devices/phone", (PhoneIdentityRequest body, HttpContext http) =>
+{
+    var result = deviceRegistry.AuthorizePhone(Bearer(http) ?? "", body.DeviceId ?? "", body.PublicKey ?? "");
+    return RegistryResponse(result);
+});
+app.MapDelete("/v1/devices/phone/{phoneId}", (string phoneId, HttpContext http) =>
+    RegistryResponse(deviceRegistry.RevokePhone(Bearer(http) ?? "", phoneId)));
+app.MapPut("/v1/devices/pc/presence", (PresenceRequest body, HttpContext http) =>
+    RegistryResponse(deviceRegistry.SetPresence(Bearer(http) ?? "", body.Online)));
+app.MapGet("/v1/devices/pc/{pcId}/presence", (string pcId, HttpContext http) =>
+{
+    var result = deviceRegistry.CheckPhone(Bearer(http) ?? "", pcId, out bool online);
+    return result.Status == RegistryStatus.Ok ? Results.Ok(new { online }) : Results.Unauthorized();
+});
+app.MapPost("/v1/connections/{pcId}", (string pcId, HttpContext http) =>
+{
+    if (!deviceRegistry.TryPhoneSession(Bearer(http), pcId, out var phoneId)) return Results.Unauthorized();
+    if (!deviceRegistry.IsOnline(pcId)) return Results.StatusCode(503);
+    var request = connections.Create(pcId, phoneId!);
+    return request is null ? Results.StatusCode(503) : Results.Ok(new { request.Id, request.Expires });
+}).RequireRateLimiting("create");
+app.MapGet("/v1/connections/{pcId}/pending", (string pcId, HttpContext http) =>
+    deviceRegistry.IsPcSession(Bearer(http), pcId)
+        ? Results.Ok(connections.Pending(pcId).Select(item => new { item.Id, item.PhoneId, item.Expires }))
+        : Results.Unauthorized());
+app.MapPut("/v1/connections/{pcId}/{requestId}/room", (string pcId, string requestId,
+    ConnectionRoom body, HttpContext http) =>
+{
+    if (!deviceRegistry.IsPcSession(Bearer(http), pcId)) return Results.Unauthorized();
+    if (body.RoomId is null || body.HostToken is null) return Results.BadRequest();
+    return rooms.Access(body.RoomId, room =>
+    {
+        if (room.Role(body.HostToken) != Peer.Host || room.Invitation is null) return Results.StatusCode(403);
+        if (!connections.Complete(pcId, requestId, body.RoomId, room.Invitation)) return Results.NotFound();
+        // The request already authenticated the approved phone to this PC.
+        // The WebRTC receiver must still verify its signed device proof before input.
+        room.Approved = true;
+        return Results.NoContent();
+    });
+});
+app.MapGet("/v1/connections/{pcId}/{requestId}", (string pcId, string requestId, HttpContext http) =>
+{
+    if (!deviceRegistry.TryPhoneSession(Bearer(http), pcId, out var phoneId)) return Results.Unauthorized();
+    var request = connections.Get(pcId, phoneId!, requestId);
+    return request is null ? Results.NotFound() : Results.Ok(new
+    {
+        state = request.RoomId is null ? "pending" : "ready",
+        roomId = request.RoomId, invitation = request.Invitation, request.Expires
+    });
+});
+app.MapPost("/v1/rooms", (HttpContext http) =>
+    (Room.Match(Bearer(http), provision) || desktopPilot && deviceRegistry.IsPcCredential(Bearer(http)))
+        ? rooms.Create() : Results.Unauthorized()).RequireRateLimiting("create");
+app.MapPost("/v1/rooms/{id}/join", (string id, HttpContext http) => rooms.Access(id, room =>
+{
+    if (!Room.Match(Bearer(http), room.Invitation)) return Results.Unauthorized();
+    room.Invitation = null;
+    room.PhoneToken = Room.Token();
+    room.Code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6");
+    return Results.Ok(new { phoneToken = room.PhoneToken, code = room.Code });
+}));
+app.MapGet("/v1/rooms/{id}", (string id, HttpContext http) => WithPeer(id, http, (room, _) =>
+    Results.Ok(new { approved = room.Approved, code = room.Code })));
+app.MapPost("/v1/rooms/{id}/approve", (string id, Approval body, HttpContext http) => WithPeer(id, http, (room, role) =>
+{
+    if (role != Peer.Host) return Results.StatusCode(403);
+    if (room.Code is null || room.Code != body.Code) return Results.BadRequest();
+    room.Approved = true;
+    return Results.NoContent();
+}));
+app.MapDelete("/v1/rooms/{id}", (string id, HttpContext http) => rooms.Delete(id, Bearer(http)));
+app.MapGet("/v1/rooms/{id}/ice", (string id, HttpContext http) => Approved(id, http, (_, role) =>
+{
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeSeconds();
+    string username = $"{expiry}:{id}-{role.ToString().ToLowerInvariant()}";
+    string credential = Convert.ToBase64String(HMACSHA1.HashData(
+        Encoding.UTF8.GetBytes(turnSecret), Encoding.UTF8.GetBytes(username)));
+    return Results.Ok(new
+    {
+        iceServers = new object[]
+        {
+            new { urls = new[] { $"stun:{turnHost}:3478" } },
+            new { urls = new[] { $"turn:{turnHost}:3478?transport=udp", $"turn:{turnHost}:3478?transport=tcp",
+                $"turns:{turnHost}:5349?transport=tcp" }, username, credential }
+        }
+    });
+}));
+app.MapPut("/v1/rooms/{id}/description", (string id, Description body, HttpContext http) =>
+    Approved(id, http, (room, role) =>
+    {
+        if (body.Sdp is not { Length: > 0 and <= 16384 } ||
+            body.Type != (role == Peer.Phone ? "offer" : "answer")) return Results.BadRequest();
+        if (role == Peer.Phone && (room.Offer is null || room.Offer == body)) room.Offer = body;
+        else if (role == Peer.Host && room.Offer is not null && (room.Answer is null || room.Answer == body))
+            room.Answer = body;
+        else return Results.Conflict();
+        return Results.NoContent();
+    }));
+app.MapGet("/v1/rooms/{id}/description", (string id, HttpContext http) => Approved(id, http, (room, role) =>
+{
+    var description = role == Peer.Host ? room.Offer : room.Answer;
+    return description is null ? Results.NoContent() : Results.Ok(description);
+}));
+
+app.MapPost("/v1/rooms/{id}/signal-ticket", (string id, HttpContext http) => Approved(id, http, (room, role) =>
+{
+    if (room.SignalStopped.IsCancellationRequested) return Results.StatusCode(410);
+    var ticket = new SignalTicket(Room.Token(), DateTimeOffset.UtcNow.AddSeconds(20));
+    room.Tickets[role] = ticket;
+    return Results.Ok(new { ticket = ticket.Value });
+}));
+
+app.MapGet("/v1/rooms/{id}/signal", async (string id, HttpContext http) =>
+{
+    if (!http.WebSockets.IsWebSocketRequest) { http.Response.StatusCode = 400; return; }
+    if (http.Request.Headers.TryGetValue("Origin", out var origin) && origin.ToString() != browserOrigin &&
+        !(desktopPilot && origin.ToString() == desktopOrigin))
+    {
+        http.Response.StatusCode = 403;
+        return;
+    }
+    var protocols = http.WebSockets.WebSocketRequestedProtocols;
+    var ticket = protocols.FirstOrDefault(value => value.StartsWith("ticket.", StringComparison.Ordinal));
+    if (!protocols.Contains(SignalSocket.Protocol) || ticket is null ||
+        rooms.ClaimSignal(id, ticket[7..]) is not { } connection)
+    {
+        http.Response.StatusCode = 401;
+        return;
+    }
+    await SignalSocket.Run(http, connection.Room, connection.Role);
+});
+app.Run();
+
+static IResult RegistryResponse(RegistryResult result) => result.Status switch
+{
+    RegistryStatus.Ok => Results.NoContent(),
+    RegistryStatus.Invalid => Results.BadRequest(),
+    RegistryStatus.NotFound => Results.NotFound(),
+    RegistryStatus.Conflict => Results.Conflict(),
+    _ => Results.Unauthorized()
+};
+
+IResult WithPeer(string id, HttpContext http, Func<Room, Peer, IResult> action) =>
+    rooms.Access(id, room =>
+    {
+        var role = room.Role(Bearer(http));
+        return role == Peer.Unknown ? Results.Unauthorized() : action(room, role);
+    });
+
+IResult Approved(string id, HttpContext http, Func<Room, Peer, IResult> action) =>
+    WithPeer(id, http, (room, role) => room.Approved ? action(room, role) : Results.StatusCode(403));
+
+string Secret(string name) => config[name] is { Length: >= 32 } value ? value :
+    throw new InvalidOperationException($"Configure RemoteLink__{name} with a random secret of at least 32 characters.");
+
+static string? Bearer(HttpContext http)
+{
+    string header = http.Request.Headers.Authorization.ToString();
+    return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? header[7..] : null;
+}
+
+internal enum Peer { Unknown, Host, Phone }
+internal sealed record Approval(string Code);
+internal sealed record IdentityRequest(string? DeviceId, string? PublicKey);
+internal sealed record IdentityProof(string? DeviceId, string? Nonce, string? Signature);
+internal sealed record PhoneIdentityRequest(string? PcId, string? DeviceId, string? PublicKey);
+internal sealed record PhoneIdentityProof(string? PcId, string? DeviceId, string? Nonce, string? Signature);
+internal sealed record PresenceRequest(bool Online);
+internal sealed record ConnectionRoom(string? RoomId, string? HostToken);
+internal sealed record Description(string Type, string Sdp);
+internal sealed record SignalTicket(string Value, DateTimeOffset Expires);
+
+internal sealed class Room
+{
+    public string HostToken { get; } = Token();
+    public string? Invitation { get; set; } = Token();
+    public string? PhoneToken { get; set; }
+    public string? Code { get; set; }
+    public bool Approved { get; set; }
+    public Description? Offer { get; set; }
+    public Description? Answer { get; set; }
+    public DateTimeOffset Expires { get; } = DateTimeOffset.UtcNow.AddMinutes(5);
+    public Dictionary<Peer, SignalTicket> Tickets { get; } = [];
+    public HashSet<Peer> Attached { get; } = [];
+    public CancellationTokenSource SignalStopped { get; } = new();
+    public Channel<byte[]> ToHost { get; } = CreateMailbox();
+    public Channel<byte[]> ToPhone { get; } = CreateMailbox();
+
+    private static Channel<byte[]> CreateMailbox() => Channel.CreateBounded<byte[]>(80);
+
+    public Peer Role(string? token) => Match(token, HostToken) ? Peer.Host :
+        Match(token, PhoneToken) ? Peer.Phone : Peer.Unknown;
+
+    public static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public static bool Match(string? supplied, string? expected) =>
+        supplied is not null && expected is not null && supplied.Length == expected.Length &&
+        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(expected));
+}
+
+internal sealed class RoomTable
+{
+    private readonly Dictionary<string, Room> rooms = new(StringComparer.Ordinal);
+    private readonly object gate = new();
+
+    public IResult Create()
+    {
+        lock (gate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in rooms.Where(entry => entry.Value.Expires <= now).Select(entry => entry.Key).ToArray())
+            {
+                rooms[id].SignalStopped.Cancel();
+                rooms.Remove(id);
+            }
+            if (rooms.Count >= 256) return Results.StatusCode(503);
+            string idNew = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            var room = new Room();
+            rooms.Add(idNew, room);
+            return Results.Ok(new { id = idNew, room.HostToken, room.Invitation, room.Expires });
+        }
+    }
+
+    public IResult Access(string id, Func<Room, IResult> action)
+    {
+        lock (gate)
+            return rooms.TryGetValue(id, out var room) && room.Expires > DateTimeOffset.UtcNow
+                ? action(room) : Results.NotFound();
+    }
+
+    public IResult Delete(string id, string? token) => Access(id, room =>
+    {
+        if (room.Role(token) != Peer.Host) return Results.StatusCode(403);
+        room.SignalStopped.Cancel();
+        rooms.Remove(id);
+        return Results.NoContent();
+    });
+
+    public (Room Room, Peer Role)? ClaimSignal(string id, string ticket)
+    {
+        lock (gate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (!rooms.TryGetValue(id, out var room) || room.Expires <= now || !room.Approved ||
+                room.SignalStopped.IsCancellationRequested) return null;
+            foreach (var role in new[] { Peer.Host, Peer.Phone })
+            {
+                if (!room.Tickets.TryGetValue(role, out var issued) || issued.Expires <= now ||
+                    !Room.Match(ticket, issued.Value) || !room.Attached.Add(role)) continue;
+                room.Tickets.Remove(role);
+                return (room, role);
+            }
+            return null;
+        }
+    }
+}

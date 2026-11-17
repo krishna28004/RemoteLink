@@ -1,0 +1,23 @@
+[Unit]
+Description=RemoteLink TURN relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=turnserver
+Group=turnserver
+EnvironmentFile=/etc/remotelink/remote.env
+RuntimeDirectory=remotelink
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/python3 /opt/remotelink/oracle/render-turn-config.py
+ExecStart=/usr/bin/turnserver -n -c /run/remotelink/turnserver.conf
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/coturn/tls
+
+[Install]
+WantedBy=multi-user.target

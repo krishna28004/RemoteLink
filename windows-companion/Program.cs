@@ -1,6 +1,8 @@
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.RateLimiting;
 using RemoteLink.Companion;
+using RemoteLink.Companion.Input;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -24,16 +26,39 @@ if (!IPAddress.TryParse(settings["Address"] ?? "127.0.0.1", out var address) ||
     throw new InvalidOperationException("RemoteLink:Address requires an explicit IPv4 address.");
 
 bool local = IPAddress.IsLoopback(address);
+string? tailscaleHost = settings["TailscaleHost"];
+bool tailscale = !string.IsNullOrWhiteSpace(tailscaleHost);
+if (tailscale && (!IPAddress.Loopback.Equals(address) ||
+    Uri.CheckHostName(tailscaleHost) != UriHostNameType.Dns ||
+    !tailscaleHost!.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)))
+    throw new InvalidOperationException("Tailscale Serve requires a loopback listener and the laptop's exact .ts.net hostname.");
+int tailscalePort = settings.GetValue("TailscaleHttpsPort", 8443);
+if (tailscale && tailscalePort is < 1 or > 65535)
+    throw new InvalidOperationException("Invalid Tailscale HTTPS port.");
 bool allowInsecureLan = settings.GetValue("AllowInsecureLan", false);
-bool https = !local && !allowInsecureLan;
+bool localTls = !local && !allowInsecureLan;
+bool https = localTls || tailscale;
 string? certificate = settings["Certificate"];
 string? hostname = settings["Hostname"];
 if (!local && (!IsPrivateAddress(address) ||
     (https && (string.IsNullOrWhiteSpace(certificate) || hostname is null ||
     Uri.CheckHostName(hostname) == UriHostNameType.Unknown || hostname.Contains(':')))))
     throw new InvalidOperationException("LAN mode requires a private IPv4 address and, unless temporary HTTP test mode is enabled, a TLS certificate and matching DNS name or IPv4 address.");
+if (localTls)
+{
+    using var identity = X509CertificateLoader.LoadPkcs12FromFile(certificate!, settings["CertificatePassword"]);
+    var names = identity.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
+    bool nameMatches = IPAddress.TryParse(hostname, out var expectedIp)
+        ? names?.EnumerateIPAddresses().Any(ip => ip.Equals(expectedIp)) == true
+        : names?.EnumerateDnsNames().Any(name => string.Equals(name, hostname, StringComparison.OrdinalIgnoreCase)) == true;
+    if (!identity.HasPrivateKey || DateTime.UtcNow < identity.NotBefore.ToUniversalTime() ||
+        DateTime.UtcNow > identity.NotAfter.ToUniversalTime() || !nameMatches)
+        throw new InvalidOperationException("LAN certificate must have a private key, be valid now, and match the configured host name or IP address.");
+}
 
-var origin = new UriBuilder(https ? "https" : "http", local ? address.ToString() : https ? hostname! : address.ToString(), port).Uri;
+var origin = tailscale
+    ? new UriBuilder("https", tailscaleHost!, tailscalePort).Uri
+    : new UriBuilder(https ? "https" : "http", localTls ? hostname! : address.ToString(), port).Uri;
 string url = origin.GetLeftPart(UriPartial.Authority);
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -41,7 +66,7 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = 4096;
     options.Listen(address, port, endpoint =>
     {
-        if (https)
+        if (localTls)
             endpoint.UseHttps(certificate!, settings["CertificatePassword"]);
     });
 });
@@ -57,14 +82,20 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
-var pairing = new Pairing();
+string pauseMarker = settings["PauseMarkerPath"] ?? Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "control-paused");
+var pairing = new Pairing(File.Exists(pauseMarker));
+var devices = new DeviceStore(settings["DeviceStorePath"]);
+using var httpsFallback = new HttpsControlFallback(pairing, WindowsInput.TrySend, Console.WriteLine);
 const string pendingCookie = "remotelink_pending";
 const string sessionCookie = "remotelink_session";
 
 app.Use(async (context, next) =>
 {
     if (!string.Equals(context.Request.Host.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
-        (context.Request.Host.Port ?? (local ? 80 : 443)) != origin.Port)
+        (context.Request.Host.Port ?? (https ? 443 : 80)) != origin.Port ||
+        (tailscale && (!string.Equals(context.Request.Headers["X-Forwarded-Proto"], "https", StringComparison.Ordinal) ||
+            context.Request.Headers.ContainsKey("Tailscale-Funnel-Request"))))
     {
         context.Response.StatusCode = 400;
         return;
@@ -121,23 +152,100 @@ app.MapPost("/api/v1/pair/status", (HttpContext context) =>
     return Results.Ok(new { state = result.State, session = result.Session });
 });
 
+app.MapPost("/api/v1/device/register", async (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    if (!pairing.IsApproved(SessionCredential(context))) return Results.Unauthorized();
+    if (!context.Request.HasJsonContentType()) return Results.StatusCode(415);
+    DeviceRegistration? registration;
+    try { registration = await context.Request.ReadFromJsonAsync<DeviceRegistration>(context.RequestAborted); }
+    catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+    string? id = devices.Add(registration?.Name ?? "Phone", registration?.PublicKey);
+    if (id is null) return Results.BadRequest();
+    pairing.AttachDeviceToCurrentSession(SessionCredential(context)!, id);
+    return Results.Ok(new { id });
+}).RequireRateLimiting("pair");
+
+app.MapPost("/api/v1/device/challenge", async (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    if (!context.Request.HasJsonContentType()) return Results.StatusCode(415);
+    DeviceChallenge? request;
+    try { request = await context.Request.ReadFromJsonAsync<DeviceChallenge>(context.RequestAborted); }
+    catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+    string? nonce = devices.Challenge(request?.Id);
+    return nonce is null ? Results.Unauthorized() : Results.Ok(new { nonce });
+}).RequireRateLimiting("pair");
+
+app.MapPost("/api/v1/device/session", async (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    if (!context.Request.HasJsonContentType()) return Results.StatusCode(415);
+    DeviceLogin? login;
+    try { login = await context.Request.ReadFromJsonAsync<DeviceLogin>(context.RequestAborted); }
+    catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+    if (login is null || !devices.Authenticate(login.Id, login.Nonce, login.Signature)) return Results.Unauthorized();
+    string? session = pairing.CreateDeviceSession(login.Id!);
+    if (session is null) return Results.StatusCode(423);
+    context.Response.Cookies.Append(sessionCookie, session, Cookie(TimeSpan.FromHours(8)));
+    return Results.Ok(new { session });
+}).RequireRateLimiting("pair");
+
 app.MapPost("/api/v1/control-ticket", (HttpContext context) =>
 {
     if (!OriginMatches(context)) return Results.StatusCode(403);
     string? ticket = pairing.IssueControlTicket(SessionCredential(context));
     return ticket is null ? Results.Unauthorized() : Results.Ok(new { ticket });
 });
+app.MapPost("/api/v1/control-diagnostic", (HttpContext context) =>
+{
+    if (!OriginMatches(context)) return Results.StatusCode(403);
+    if (!pairing.IsApproved(SessionCredential(context))) return Results.Unauthorized();
+    Console.WriteLine("Control diagnostic: Phone reached HTTPS, but its WebSocket failed before the control endpoint accepted it. Check Android certificate trust and network filtering.");
+    return Results.NoContent();
+}).RequireRateLimiting("pair");
+app.MapPost("/api/v1/control-http/start", (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    string? credential = SessionCredential(context);
+    if (!pairing.IsApproved(credential)) return Results.Unauthorized();
+    return httpsFallback.Start(credential) ? Results.NoContent() : Results.StatusCode(409);
+}).RequireRateLimiting("pair");
+app.MapPost("/api/v1/control-http/input", async (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    string? credential = SessionCredential(context);
+    if (!pairing.IsApproved(credential)) return Results.Unauthorized();
+    if (!context.Request.HasJsonContentType()) return Results.StatusCode(415);
+    using var buffer = new MemoryStream();
+    await context.Request.Body.CopyToAsync(buffer, context.RequestAborted);
+    return httpsFallback.Receive(credential, buffer.ToArray()) switch
+    {
+        InputResult.Accepted or InputResult.Pong => Results.NoContent(),
+        InputResult.InputUnavailable => Results.StatusCode(423),
+        InputResult.Invalid => Results.BadRequest(),
+        InputResult.RateLimited => Results.StatusCode(429),
+        _ => Results.Unauthorized()
+    };
+});
+app.MapPost("/api/v1/control-http/stop", (HttpContext context) =>
+{
+    if (!https || !OriginMatches(context)) return Results.StatusCode(403);
+    if (!pairing.IsApproved(SessionCredential(context))) return Results.Unauthorized();
+    httpsFallback.Stop(SessionCredential(context));
+    return Results.NoContent();
+});
 app.MapGet("/ws/v1/control", async (HttpContext context) =>
 {
     if (!OriginMatches(context))
     {
-        app.Logger.LogWarning("Rejected WebSocket from origin {Origin}; expected {ExpectedOrigin}.",
-            context.Request.Headers.Origin.ToString(), url);
+        Console.WriteLine("Control error: The browser opened the controller from a different address. Open the exact link shown by Pair Device.");
         context.Response.StatusCode = 403;
         return;
     }
     if (!context.WebSockets.IsWebSocketRequest)
     {
+        Console.WriteLine("Control error: The browser connection did not upgrade to WebSocket. Open the pairing link directly in your phone browser.");
         context.Response.StatusCode = 400;
         return;
     }
@@ -147,8 +255,9 @@ app.MapGet("/ws/v1/control", async (HttpContext context) =>
     var lease = pairing.Connect(context.Request.Cookies[sessionCookie], ticket, out bool duplicate);
     if (lease is null)
     {
-        app.Logger.LogWarning("Rejected WebSocket. Session cookie approved: {Approved}. Control ticket present: {TicketPresent}. Duplicate session: {Duplicate}.",
-            pairing.IsApproved(context.Request.Cookies[sessionCookie]), ticket is not null, duplicate);
+        Console.WriteLine(duplicate
+            ? "Control error: Another RemoteLink tab or device is still connected. Close it and retry."
+            : "Control error: The approval expired or control is paused. Choose Resume if paused and open a fresh pairing link.");
         context.Response.StatusCode = duplicate ? 409 : 401;
         return;
     }
@@ -162,6 +271,7 @@ app.Lifetime.ApplicationStarted.Register(() =>
     if (allowInsecureLan)
         Console.WriteLine("WARNING: temporary unencrypted LAN test mode. Use only on a trusted private Wi-Fi network.");
     Console.WriteLine($"Controller: {url}");
+    if (pairing.Paused) Console.WriteLine("Control paused.");
     Console.WriteLine("Commands: pair, approve <code>, deny <code>, revoke, quit");
     new Thread(ReadCommands) { IsBackground = true, Name = "Local approval console" }.Start();
 });
@@ -207,6 +317,40 @@ void ReadCommands()
                 pairing.Revoke();
                 Console.WriteLine("Access revoked.");
                 break;
+            case "pause":
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(pauseMarker)!);
+                    File.WriteAllText(pauseMarker, "paused");
+                    pairing.Pause();
+                    Console.WriteLine("Control paused.");
+                }
+                catch (IOException) { Console.WriteLine("Could not save the paused state."); }
+                catch (UnauthorizedAccessException) { Console.WriteLine("Could not save the paused state."); }
+                break;
+            case "resume":
+                try
+                {
+                    if (File.Exists(pauseMarker)) File.Delete(pauseMarker);
+                    pairing.Resume();
+                    Console.WriteLine("Control resumed.");
+                }
+                catch (IOException) { Console.WriteLine("Could not clear the paused state."); }
+                catch (UnauthorizedAccessException) { Console.WriteLine("Could not clear the paused state."); }
+                break;
+            case "devices":
+                foreach (var device in devices.List())
+                    Console.WriteLine($"Device: {device.Id} {device.Name} | last seen {device.LastSeen:u}");
+                Console.WriteLine("Device list complete.");
+                break;
+            case "revoke-device" when parts.Length == 2:
+                if (devices.Revoke(parts[1]))
+                {
+                    pairing.RevokeDevice(parts[1]);
+                    Console.WriteLine($"Device revoked: {parts[1]}");
+                }
+                else Console.WriteLine("No matching device.");
+                break;
             case "quit":
                 app.Lifetime.StopApplication();
                 return;
@@ -225,3 +369,6 @@ static bool IsPrivateAddress(IPAddress value)
 }
 
 internal sealed record PairRequest(string? Invitation);
+internal sealed record DeviceRegistration(string? Name, string? PublicKey);
+internal sealed record DeviceChallenge(string? Id);
+internal sealed record DeviceLogin(string? Id, string? Nonce, string? Signature);

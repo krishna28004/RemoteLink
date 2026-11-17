@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import http from "node:http";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dotnet = process.argv[2] ?? "dotnet";
 const port = Number(process.argv[3] ?? 5088);
 const checkWeb = process.argv.includes("--web");
-const origin = "http://127.0.0.1:" + port;
+const origin = process.env.REMOTELINK_TEST_ORIGIN ?? "http://127.0.0.1:" + port;
+const secure = origin.startsWith("https:");
+const transport = secure ? https : http;
 const assembly = process.env.REMOTELINK_ASSEMBLY ?? fileURLToPath(new URL("../windows-companion/bin/Debug/net10.0/RemoteLink.Companion.dll", import.meta.url));
 const child = spawn(dotnet, [assembly, "--RemoteLink:Port=" + port], {
   stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
+  env: { ...process.env, RemoteLink__PauseMarkerPath: join(tmpdir(), "remotelink-test-pause-" + process.pid) },
 });
 let transcript = "";
 child.stdout.on("data", (chunk) => { transcript += chunk; });
@@ -44,7 +50,7 @@ function cookieFrom(response, name) {
 
 function upgrade(cookie, source = origin, ticket) {
   return new Promise((resolve, reject) => {
-    const req = http.get(origin + "/ws/v1/control", { headers: {
+    const req = transport.get(origin + "/ws/v1/control", { headers: {
       Origin: source, ...(cookie ? { Cookie: cookie } : {}),
       ...(ticket ? { "Sec-WebSocket-Protocol": "remotelink.v1, ticket." + ticket } : {}),
       Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13",
@@ -99,6 +105,10 @@ let socket;
 try {
   await waitFor(/Commands: pair/);
   assert.equal((await request("/health")).status, 200);
+  if (!secure) {
+    assert.equal((await post("/api/v1/device/session", { body: { id: "a" } })).status, 403);
+    assert.equal((await post("/api/v1/device/register", { body: { name: "Phone" } })).status, 403);
+  }
   if (checkWeb) {
     assert.match(await (await request("/")).text(), /<title>RemoteLink<\/title>/);
     assert.equal((await request("/controller.js")).status, 200);
@@ -124,6 +134,17 @@ try {
   assert.equal(approvedState, "approved");
   assert.equal(browserSession.length, 48);
   assert.equal((await request("/api/v1/session", { token: browserSession })).status, 204);
+  let deviceId, privateKey;
+  if (secure) {
+    const keys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    privateKey = keys.privateKey;
+    const publicKey = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const registration = await post("/api/v1/device/register", {
+      token: browserSession, body: { name: "Test Phone", publicKey },
+    });
+    assert.equal(registration.status, 200);
+    ({ id: deviceId } = await registration.json());
+  }
   assert.equal((await upgrade(session, "https://other.example")).code, 403);
   const ticketResponse = await post("/api/v1/control-ticket", { token: browserSession });
   assert.equal(ticketResponse.status, 200);
@@ -155,6 +176,23 @@ try {
   await closed;
   assert.equal((await request("/api/v1/session", { cookie: session })).status, 401);
   assert.equal((await upgrade(session)).code, 401);
+  if (secure) {
+    assert.equal(deviceId.length, 32);
+    const challenge = await post("/api/v1/device/challenge", { body: { id: deviceId } });
+    assert.equal(challenge.status, 200);
+    const { nonce } = await challenge.json();
+    const signature = sign("sha256", Buffer.from(deviceId + ":" + nonce),
+      { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64");
+    const login = await post("/api/v1/device/session", { body: { id: deviceId, nonce, signature } });
+    assert.equal(login.status, 200);
+    assert.equal((await post("/api/v1/device/session", { body: { id: deviceId, nonce, signature } })).status, 401);
+    const { session: restored } = await login.json();
+    assert.equal((await request("/api/v1/session", { token: restored })).status, 204);
+    child.stdin.write("revoke-device " + deviceId + "\n");
+    await waitFor(/Device revoked:/);
+    assert.equal((await request("/api/v1/session", { token: restored })).status, 401);
+    assert.equal((await post("/api/v1/device/challenge", { body: { id: deviceId } })).status, 401);
+  }
   console.log("PASS: health, approval, one-use invitation, origin, WebSocket heartbeat, duplicate prevention, reconnect and revocation.");
 } finally {
   socket?.destroy();

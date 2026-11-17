@@ -1,5 +1,9 @@
 # Windows companion implementation plan
 
+## Implementation status
+
+The tray, remembered-device authorization, startup toggle, bounded crash recovery, pause/resume, network-change handling, and local security gates are implemented locally. The code has build, protocol, DPAPI store, HTTP pairing, HTTPS device login/revocation, and crash-recovery checks. Real-phone testing of the tray, saved browser key, and sleep/wake behavior remains; see [the security review](SECURITY_AUDIT.md). These changes remain uncommitted at the user's request.
+
 ## Current architecture
 
 The `windows-companion` ASP.NET Core process serves the phone controller and owns pairing, one active WebSocket, heartbeat, and Windows input. Pairing and session state are currently in memory. LAN testing uses an explicitly temporary HTTP mode. The PowerShell launcher supplies configuration and the console accepts `pair`, `approve`, `deny`, and `revoke`.
@@ -10,7 +14,7 @@ Build a separate Windows Forms tray process that owns the companion process. Kee
 
 ## Phase 2: trusted devices
 
-Replace the single volatile session with a per-device identity and revocable authorization record. Generate a random device credential after local approval; store only a keyed hash on the PC, encrypted with Windows DPAPI under the current user. Store the phone credential using browser secure storage only on HTTPS; the temporary HTTP LAN preview cannot safely remember devices. Show names and last-seen time in the tray. Add per-device revoke and reject revoked credentials before issuing a control ticket. Verify restart, replay, impersonation, and revocation.
+Replace the single volatile session with a per-device identity and revocable authorization record. Generate a non-exportable ECDSA private key in the browser after local approval and store it in IndexedDB. Store its public key and metadata on the PC in a DPAPI-protected per-user file. Require a signed one-use challenge for new sessions, only over HTTPS; the temporary HTTP LAN preview cannot safely remember devices. Show names and last-seen time in the tray. Add per-device revoke and reject revoked keys before issuing a control ticket. Verify restart, replay, impersonation, and revocation.
 
 ## Phase 3: startup
 

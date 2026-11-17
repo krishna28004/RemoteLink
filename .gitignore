@@ -6,6 +6,10 @@ artifacts/
 .vs/
 .env
 .env.*
+**/remote.env
+**/signaling.env
+**/duckdns.env
+**/turn.env
 *.pfx
 *.pem
 *.user

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102419">
+  <title>RemoteLink</title>
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="stylesheet" href="/mobile.css">
+  <script type="module" src="/mobile.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>RemoteLink</h1>
+    <p id="status" role="status">Open a pairing link from RemoteLink on your PC.</p>
+    <button type="button" id="connect-saved" hidden>Connect to my PC</button>
+    <section id="controls" hidden aria-label="Laptop controls">
+      <div id="pad" aria-label="Touchpad">Touchpad</div>
+      <div class="buttons">
+        <button type="button" data-click="left">Left click</button>
+        <button type="button" data-click="right">Right click</button>
+        <button type="button" data-scroll="1">Scroll up</button>
+        <button type="button" data-scroll="-1">Scroll down</button>
+        <button type="button" id="disconnect">Disconnect</button>
+      </div>
+      <form id="keyboard" class="buttons">
+        <input id="typing" aria-label="Text to type on Windows" maxlength="256" placeholder="Type on Windows">
+        <button type="submit">Send text</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #102419; color: #edf9f1; }
+body { margin: 0; }
+main { max-width: 36rem; margin: auto; padding: 1rem; }
+h1 { font-size: 1.5rem; }
+#status { color: #bddec9; }
+#pad { min-height: 14rem; height: 55vh; display: grid; place-items: center; touch-action: none; user-select: none; border: 1px solid #638873; border-radius: 1rem; background: #203f2e; }
+.buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+button { flex: 1 0 auto; min-height: 3rem; font: inherit; color: inherit; background: #203f2e; border: 1px solid #638873; border-radius: .6rem; }
+#typing { flex: 2 1 10rem; min-width: 0; min-height: 3rem; padding: 0 .6rem; font: inherit; }

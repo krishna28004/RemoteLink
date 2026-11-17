@@ -11,9 +11,18 @@ internal sealed class Pairing
     private Pending? pending;
     private string? sessionHash;
     private DateTimeOffset sessionExpires;
+    private string? activeDeviceId;
     private string? ticketHash;
     private DateTimeOffset ticketExpires;
     private CancellationTokenSource? active;
+    private bool paused;
+
+    public Pairing(bool startPaused = false) => paused = startPaused;
+
+    public bool Paused
+    {
+        get { lock (gate) return paused; }
+    }
 
     public string Open()
     {
@@ -53,7 +62,7 @@ internal sealed class Pairing
     {
         lock (gate)
         {
-            if (pending is not { Approved: false } item || DateTimeOffset.UtcNow >= item.Expires
+            if (paused || pending is not { Approved: false } item || DateTimeOffset.UtcNow >= item.Expires
                 || !string.Equals(item.Confirmation, confirmation, StringComparison.OrdinalIgnoreCase))
                 return false;
 
@@ -94,7 +103,33 @@ internal sealed class Pairing
     public bool IsApproved(string? credential)
     {
         lock (gate)
-            return DateTimeOffset.UtcNow < sessionExpires && Matches(credential, sessionHash);
+            return !paused && DateTimeOffset.UtcNow < sessionExpires && Matches(credential, sessionHash);
+    }
+
+    public string? CreateDeviceSession(string deviceId)
+    {
+        lock (gate)
+        {
+            if (paused) return null;
+            RevokeSession();
+            string session = Token();
+            sessionHash = Hash(session);
+            sessionExpires = DateTimeOffset.UtcNow.AddHours(8);
+            activeDeviceId = deviceId;
+            return session;
+        }
+    }
+
+    public void AttachDeviceToCurrentSession(string credential, string deviceId)
+    {
+        lock (gate)
+            if (IsApproved(credential)) activeDeviceId = deviceId;
+    }
+
+    public void RevokeDevice(string deviceId)
+    {
+        lock (gate)
+            if (activeDeviceId == deviceId) RevokeSession();
     }
 
     public string? IssueControlTicket(string? credential)
@@ -114,6 +149,7 @@ internal sealed class Pairing
         lock (gate)
         {
             duplicate = false;
+            if (paused) return null;
             bool validTicket = DateTimeOffset.UtcNow < ticketExpires && Matches(ticket, ticketHash);
             if (validTicket) ticketHash = null;
             if (!IsApproved(credential) && !validTicket)
@@ -156,11 +192,31 @@ internal sealed class Pairing
         }
     }
 
+    public void Pause()
+    {
+        lock (gate)
+        {
+            paused = true;
+            RevokeSession();
+        }
+    }
+
+    public void Resume()
+    {
+        lock (gate) paused = false;
+    }
+
     private void RevokeSession()
     {
         sessionHash = null;
+        activeDeviceId = null;
         ticketHash = null;
-        active?.Cancel();
+        // Retire the old lease before a newly authenticated session connects.
+        // Apply() still rejects input from the retired lease, even if its socket
+        // takes time to observe cancellation and close.
+        var retired = active;
+        active = null;
+        retired?.Cancel();
     }
 
     private static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
