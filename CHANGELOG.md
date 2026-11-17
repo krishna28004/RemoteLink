@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed Android rejecting valid Windows pairing QR codes: Windows invitations use 48 hexadecimal characters, and the Flutter parser now validates that exact token length.
 - Added the initial native Flutter/Dart Android controller: invitation QR scanning, HTTPS invitation validation, approval polling, WSS control, touchpad, clicks, two-finger scrolling, and basic keyboard input. Flutter analysis and pairing-link unit tests pass; the Android debug APK builds. Saved-PC reconnect and persistent Android identity remain incomplete.
 - The Windows Pair Device dialog now shows a locally generated QR code for its existing two-minute invitation, with the copyable link retained as a fallback. No pairing URL is sent to an external QR service.
 - Phone diagnostics now reset timing and motion counters for each connection, label WebSocket heartbeat RTT separately from HTTPS request RTT, and report the WebSocket send-buffer peak. WebSocket heartbeat samples every two seconds with at most one ping outstanding.

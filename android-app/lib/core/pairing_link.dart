@@ -5,7 +5,7 @@ class PairingLink {
   final String invitation;
 
   static final RegExp _invitationPattern = RegExp(
-    r'^pair=([0-9a-fA-F]{64})$',
+    r'^pair=([0-9a-fA-F]{48})$',
   );
 
   static PairingLink parse(String value) {

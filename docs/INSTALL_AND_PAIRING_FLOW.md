@@ -20,7 +20,7 @@ The Android app shows saved PCs. The user selects one and connects through fresh
 |---|---|
 | Windows installer and first-run setup | Not implemented |
 | First QR to official Android download page | Not implemented; no official page or APK exists |
-| Native Flutter Android app | Initial Flutter/Dart client is implemented: QR scan, secure invitation validation, PC approval polling, WSS control, mouse, clicks, two-finger scroll, and basic keyboard. Static analysis and three pairing-link unit tests pass; a debug APK builds. The 168.49 MiB universal debug package is for local testing only. Release APK sizing/signing has not been verified. |
+| Native Flutter Android app | Initial Flutter/Dart client is implemented: QR scan, secure invitation validation matching the Windows 48-character token, PC approval polling, WSS control, mouse, clicks, two-finger scroll, and basic keyboard. Static analysis and three pairing-link unit tests pass; a debug APK builds. The 168.49 MiB universal debug package is for local testing only. Release APK sizing/signing has not been verified. |
 | Second QR for a temporary pairing invitation | Implemented in the development tray for the existing browser client; phone scan not yet verified |
 | Owner approval and trusted local browser identity | Implemented and locally tested with the PWA |
 | Saved-PC picker and connect button in Flutter | Not implemented; the current native client still starts from a fresh pairing invitation. |

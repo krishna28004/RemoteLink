@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:remotelink_android/core/pairing_link.dart';
 
 void main() {
-  const invitation = 'A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4';
+  const invitation = 'A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4';
 
   test('parses the Windows HTTPS invitation link', () {
     final link = PairingLink.parse(
