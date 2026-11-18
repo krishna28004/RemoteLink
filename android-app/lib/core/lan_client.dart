@@ -3,17 +3,25 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
 import 'pairing_link.dart';
 
 abstract interface class RemoteLinkInputClient {
   bool get connected;
   bool get supportsSleep;
+  bool get supportsScreenShare;
+  RTCVideoRenderer? get screenRenderer;
+  ValueListenable<bool> get screenShareActive;
   Map<String, Object?> get diagnostics;
   void recordPointerSample();
   void recordFrameDelay(double delayMs);
   void recordPointerFrame({required int coalesced, required bool sent});
   bool send(String type, [Map<String, Object?> fields = const {}]);
   Future<bool> requestSleep();
+  bool requestScreenShare();
+  bool stopScreenShare();
   Future<void> close();
 }
 
@@ -41,6 +49,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   final List<double> _rttSamples = [];
   final List<double> _frameDelaySamples = [];
   final Map<String, Completer<bool>> _pendingPowerResults = {};
+  final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
   int _pointerGenerated = 0;
   int _pointerSent = 0;
   int _pointerCoalesced = 0;
@@ -57,6 +66,15 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
 
   @override
   bool get supportsSleep => true;
+
+  @override
+  bool get supportsScreenShare => false;
+
+  @override
+  RTCVideoRenderer? get screenRenderer => null;
+
+  @override
+  ValueListenable<bool> get screenShareActive => _screenShareActive;
 
   @override
   Map<String, Object?> get diagnostics {
@@ -362,6 +380,12 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   }
 
   @override
+  bool requestScreenShare() => false;
+
+  @override
+  bool stopScreenShare() => false;
+
+  @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
@@ -372,6 +396,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     }
     _pendingPowerResults.clear();
     _http.close(force: true);
+    _screenShareActive.dispose();
     _session = null;
     _pendingCookie = null;
     _transport = 'Disconnected';

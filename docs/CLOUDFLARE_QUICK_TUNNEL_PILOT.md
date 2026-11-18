@@ -4,10 +4,12 @@ This pilot makes the existing Windows LAN controller reachable from a phone on m
 
 This is a development test path, not RemoteLink's production remote-presence service. The Quick Tunnel hostname is temporary and changes on restart. Keep the PC awake and connected. Pairing remains short-lived and requires approval on Windows. The existing pairing/session checks, one-use WebSocket ticket, input validation, rate limits, active input lease, and lock-screen restriction remain in effect.
 
-## One-time preparation
+## First-time setup
 
 1. Download and install the Windows 64-bit MSI from [Cloudflare's official downloads page](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/). Close and reopen PowerShell after installation.
-2. Build the tray and companion from the RemoteLink repository root:
+2. Install the .NET 10 SDK if needed. In the RemoteLink folder, double-click `scripts/Start-RemoteLinkPilot.cmd`. This guided launcher locates the project for you, checks both prerequisites, builds the tray/companion, and starts the temporary tunnel. You do not need to type a `cd` command or know the script path.
+
+For manual developer builds, publish the tray and companion from the RemoteLink repository root:
 
    ```powershell
    .\scripts\Build-Tray.ps1 -Output artifacts\tray-cloudflare

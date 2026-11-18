@@ -132,7 +132,7 @@ app.MapPut("/v1/connections/{pcId}/{requestId}/room", (string pcId, string reque
         if (!connections.Complete(pcId, requestId, body.RoomId, room.Invitation)) return Results.NotFound();
         // The request already authenticated the approved phone to this PC.
         // The WebRTC receiver must still verify its signed device proof before input.
-        room.Approved = true;
+        room.ApproveSession();
         return Results.NoContent();
     });
 });
@@ -163,7 +163,7 @@ app.MapPost("/v1/rooms/{id}/approve", (string id, Approval body, HttpContext htt
 {
     if (role != Peer.Host) return Results.StatusCode(403);
     if (room.Code is null || room.Code != body.Code) return Results.BadRequest();
-    room.Approved = true;
+    room.ApproveSession();
     return Results.NoContent();
 }));
 app.MapDelete("/v1/rooms/{id}", (string id, HttpContext http) => rooms.Delete(id, Bearer(http)));
@@ -274,10 +274,10 @@ internal sealed class Room
     public string? Invitation { get; set; } = Token();
     public string? PhoneToken { get; set; }
     public string? Code { get; set; }
-    public bool Approved { get; set; }
+    public bool Approved { get; private set; }
     public Description? Offer { get; set; }
     public Description? Answer { get; set; }
-    public DateTimeOffset Expires { get; } = DateTimeOffset.UtcNow.AddMinutes(5);
+    public DateTimeOffset Expires { get; private set; } = DateTimeOffset.UtcNow.AddMinutes(5);
     public Dictionary<Peer, SignalTicket> Tickets { get; } = [];
     public HashSet<Peer> Attached { get; } = [];
     public CancellationTokenSource SignalStopped { get; } = new();
@@ -290,6 +290,15 @@ internal sealed class Room
         Match(token, PhoneToken) ? Peer.Phone : Peer.Unknown;
 
     public static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public void ApproveSession()
+    {
+        Approved = true;
+        // Keep the authenticated signaling socket alive for later, owner-driven
+        // WebRTC renegotiation (for example, starting screen share) while still
+        // bounding every session room to eight hours.
+        Expires = DateTimeOffset.UtcNow.AddHours(8);
+    }
+
     public static bool Match(string? supplied, string? expected) =>
         supplied is not null && expected is not null && supplied.Length == expected.Length &&
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(expected));

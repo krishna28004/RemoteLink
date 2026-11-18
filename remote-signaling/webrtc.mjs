@@ -33,6 +33,8 @@ export async function openControlPeer({
   let dataChannel;
   let motionChannel;
   let descriptionSent = false;
+  let updatingLocalDescription = false;
+  let descriptionWork = Promise.resolve();
   let candidatesSent = 0;
   const pendingCandidates = [];
 
@@ -43,9 +45,11 @@ export async function openControlPeer({
     candidatesSent++;
   };
   const sendDescription = async description => {
+    updatingLocalDescription = true;
     await peer.setLocalDescription(description);
     send({ type: "description", description: peer.localDescription.toJSON() });
     descriptionSent = true;
+    updatingLocalDescription = false;
     for (const candidate of pendingCandidates.splice(0)) sendCandidate(candidate);
   };
   const close = () => {
@@ -73,12 +77,18 @@ export async function openControlPeer({
   timeout.addEventListener("abort", setupExpired, { once: true });
   peer.addEventListener("icecandidate", ({ candidate }) => {
     if (!candidate || closed) return;
-    if (!descriptionSent) {
+    if (!descriptionSent || updatingLocalDescription) {
       if (pendingCandidates.length < 64) pendingCandidates.push(candidate.toJSON());
       return;
     }
     try { sendCandidate(candidate.toJSON()); }
     catch (error) { fail(error); }
+  });
+  peer.addEventListener("negotiationneeded", () => {
+    if (role !== "host" || !descriptionSent || closed) return;
+    descriptionWork = descriptionWork.then(async () => {
+      if (!closed) await sendDescription(await peer.createOffer());
+    }).catch(fail);
   });
   peer.addEventListener("connectionstatechange", () => {
     const state = peer.connectionState;
@@ -139,7 +149,9 @@ export async function openControlPeer({
       const message = JSON.parse(data);
       if (message.type === "description") {
         await peer.setRemoteDescription(message.description);
-        if (role === "host") await sendDescription(await peer.createAnswer());
+        if (role === "host" && message.description.type === "offer") {
+          await sendDescription(await peer.createAnswer());
+        }
       } else if (message.type === "candidate") {
         await peer.addIceCandidate(message.candidate);
       }

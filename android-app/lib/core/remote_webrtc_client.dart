@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
-
+import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:pointycastle/export.dart';
 
@@ -21,12 +21,16 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     ..connectionTimeout = const Duration(seconds: 8);
   final List<double> _rtts = [];
   final List<RTCIceCandidate> _earlyCandidates = [];
+  final List<Map<String, dynamic>> _pendingLocalCandidates = [];
   final Completer<void> _ready = Completer<void>();
   final Completer<void> _inputReady = Completer<void>();
   WebSocket? _signal;
   RTCPeerConnection? _peer;
   RTCDataChannel? _input;
   RTCDataChannel? _motion;
+  RTCVideoRenderer? _screenRenderer;
+  final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
+  final Map<String, Completer<bool>> _pendingPowerResults = {};
   StreamSubscription<dynamic>? _signalSubscription;
   Timer? _heartbeat;
   Stopwatch? _ping;
@@ -43,6 +47,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   bool _closed = false;
   bool _authorized = false;
   String _roomId = '';
+  bool _updatingLocalDescription = false;
+  bool _localDescriptionSent = false;
 
   @override
   bool get connected =>
@@ -52,10 +58,37 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       _motion?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   @override
-  bool get supportsSleep => false;
+  bool get supportsSleep => true;
 
   @override
-  Future<bool> requestSleep() async => false;
+  bool get supportsScreenShare => true;
+
+  @override
+  RTCVideoRenderer? get screenRenderer => _screenRenderer;
+
+  @override
+  ValueListenable<bool> get screenShareActive => _screenShareActive;
+
+  @override
+  Future<bool> requestSleep() async {
+    if (!connected) return false;
+    final requestId = List<int>.generate(16, (_) => Random.secure().nextInt(256))
+        .map((value) => value.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final result = Completer<bool>();
+    _pendingPowerResults[requestId] = result;
+    if (!send('sleep', {'requestId': requestId})) {
+      _pendingPowerResults.remove(requestId);
+      return false;
+    }
+    try {
+      return await result.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      return false;
+    } finally {
+      _pendingPowerResults.remove(requestId);
+    }
+  }
 
   @override
   Map<String, Object?> get diagnostics {
@@ -312,6 +345,23 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       'sdpSemantics': 'unified-plan',
     });
     _peer = peer;
+    final renderer = RTCVideoRenderer();
+    await renderer.initialize();
+    _screenRenderer = renderer;
+    await peer.addTransceiver(
+      kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+      init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+    );
+    peer.onTrack = (event) {
+      if (event.track.kind != 'video' || event.streams.isEmpty || _closed) return;
+      renderer.srcObject = event.streams.first;
+      _screenShareActive.value = true;
+      event.track.onEnded = () {
+        if (_closed) return;
+        renderer.srcObject = null;
+        _screenShareActive.value = false;
+      };
+    };
     final reliable = await peer.createDataChannel(
       'remotelink.v1',
       RTCDataChannelInit()..ordered = true,
@@ -333,8 +383,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         onStatus('Remote WebRTC connection was interrupted.');
       }
     };
-    bool descriptionSent = false;
-    final queuedCandidates = <Map<String, dynamic>>[];
     final socketUri = baseUri(
       origin,
       '$roomPath/signal',
@@ -347,8 +395,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     peer.onIceCandidate = (candidate) {
       final map = candidate.toMap() as Map<String, dynamic>;
       if (candidate.candidate == null) return;
-      if (!descriptionSent) {
-        if (queuedCandidates.length < 64) queuedCandidates.add(map);
+      if (!_localDescriptionSent || _updatingLocalDescription) {
+        if (_pendingLocalCandidates.length < 64) _pendingLocalCandidates.add(map);
       } else {
         _sendSignal({'type': 'candidate', 'candidate': map});
       }
@@ -373,15 +421,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       },
     );
     final offer = await peer.createOffer();
+    _updatingLocalDescription = true;
     await peer.setLocalDescription(offer);
-    _sendSignal({
-      'type': 'description',
-      'description': (await peer.getLocalDescription())!.toMap(),
-    });
-    descriptionSent = true;
-    for (final candidate in queuedCandidates) {
-      _sendSignal({'type': 'candidate', 'candidate': candidate});
-    }
+    await _sendLocalDescription();
   }
 
   Uri baseUri(String origin, String path) => Uri.parse(origin).resolve(path);
@@ -404,6 +446,12 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           description['type'] as String,
         ),
       );
+      if (description['type'] == 'offer') {
+        _updatingLocalDescription = true;
+        final answer = await _peer!.createAnswer();
+        await _peer!.setLocalDescription(answer);
+        await _sendLocalDescription();
+      }
       for (final candidate in _earlyCandidates.toList()) {
         await _peer!.addCandidate(candidate);
       }
@@ -421,6 +469,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         await _peer!.addCandidate(parsed);
       }
     }
+  }
+
+  Future<void> _sendLocalDescription() async {
+    final local = await _peer!.getLocalDescription();
+    if (local == null) throw StateError('Could not create a WebRTC description.');
+    _sendSignal({'type': 'description', 'description': local.toMap()});
+    _localDescriptionSent = true;
+    _updatingLocalDescription = false;
+    for (final candidate in _pendingLocalCandidates.toList()) {
+      _sendSignal({'type': 'candidate', 'candidate': candidate});
+    }
+    _pendingLocalCandidates.clear();
   }
 
   void _attach(RTCDataChannel channel, bool reliable) {
@@ -455,6 +515,13 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           }
           if (decoded['serverApplyMs'] is num) {
             _serverApplyMs = (decoded['serverApplyMs'] as num).toDouble();
+          }
+        } else if (decoded['type'] == 'power-result') {
+          final id = decoded['requestId'];
+          if (id is String && decoded['status'] is String) {
+            _pendingPowerResults.remove(id)?.complete(
+              decoded['status'] == 'accepted',
+            );
           }
         }
       } on FormatException {
@@ -628,6 +695,12 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return true;
   }
 
+  @override
+  bool requestScreenShare() => send('screen-share-request');
+
+  @override
+  bool stopScreenShare() => send('screen-share-stop');
+
   Future<String?> _selectedPath() async {
     final peer = _peer;
     if (peer == null) return null;
@@ -663,6 +736,14 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     await _input?.close();
     await _motion?.close();
     await _peer?.close();
+    _screenRenderer?.srcObject = null;
+    await _screenRenderer?.dispose();
+    _screenRenderer = null;
+    _screenShareActive.dispose();
+    for (final result in _pendingPowerResults.values) {
+      if (!result.isCompleted) result.complete(false);
+    }
+    _pendingPowerResults.clear();
     _http.close(force: true);
     if (!_ready.isCompleted) {
       _ready.completeError(StateError('Remote session closed.'));

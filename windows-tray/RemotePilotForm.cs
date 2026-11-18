@@ -35,6 +35,7 @@ internal sealed class RemotePilotForm : Form
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly CancellationTokenSource stopped = new();
     private readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
+    private readonly System.Windows.Forms.Timer sleepStopTimer = new() { Interval = 2200 };
     private System.Threading.Timer? presenceTimer;
     private readonly Pairing pairing = new();
     private readonly string pauseFile = Path.Combine(
@@ -102,6 +103,11 @@ internal sealed class RemotePilotForm : Form
             else if (lease is not null && (Stopwatch.GetElapsedTime(lastHeartbeat) >= TimeSpan.FromSeconds(12) ||
                 File.Exists(pauseFile) || lease.IsCancellationRequested))
                 Stop("Input stopped. Reopen the remote pilot to reconnect.");
+        };
+        sleepStopTimer.Tick += (_, _) =>
+        {
+            sleepStopTimer.Stop();
+            Close();
         };
         SystemEvents.SessionSwitch += SessionChanged;
     }
@@ -189,6 +195,15 @@ internal sealed class RemotePilotForm : Form
         view.FrameNavigationStarting += (_, args) => args.Cancel = true;
         view.NewWindowRequested += (_, args) => args.Handled = true;
         view.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
+        view.ScreenCaptureStarting += (_, args) =>
+        {
+            // Screen capture is permitted only during an approved, active lease.
+            // getDisplayMedia still shows the Windows picker, where the owner
+            // chooses the exact display/window to share.
+            if (terminated || lease is null || input is null ||
+                DateTimeOffset.UtcNow >= expires || File.Exists(pauseFile))
+                args.Cancel = true;
+        };
         view.WebMessageReceived += Receive;
         view.ProcessFailed += (_, eventArgs) =>
         {
@@ -355,9 +370,49 @@ internal sealed class RemotePilotForm : Form
         }
         if (frame == "closed") { Stop("The phone disconnected."); return; }
         if (input is null || lease is null || DateTimeOffset.UtcNow >= expires) return;
+        if (frame == "screen-share-request")
+        {
+            status.Text = "Your approved phone requested screen sharing. Select Share this PC screen, then choose a display or window in Windows.";
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+            Send("screen-share-requested");
+            return;
+        }
+        if (frame == "screen-share-started")
+        {
+            status.Text = "Screen is being shared with the approved phone. Select Stop sharing to end it.";
+            return;
+        }
+        if (frame == "screen-share-stopped")
+        {
+            status.Text = "Screen sharing stopped.";
+            return;
+        }
         if (!frame.StartsWith("r:", StringComparison.Ordinal) && !frame.StartsWith("m:", StringComparison.Ordinal)) return;
 
-        var result = input.Receive(Encoding.UTF8.GetBytes(frame[2..]), motionOnly: frame[0] == 'm');
+        var payload = Encoding.UTF8.GetBytes(frame[2..]);
+        InputCommand command = default;
+        bool sleepCommand = frame[0] == 'r' && InputCommand.TryParse(payload, out command) &&
+            command.Kind == InputKind.Sleep;
+        var result = input.Receive(payload, motionOnly: frame[0] == 'm');
+        if (sleepCommand)
+        {
+            Send(JsonSerializer.Serialize(new
+            {
+                v = 1,
+                type = "power-result",
+                requestId = command.RequestId,
+                status = result == InputResult.Accepted ? "accepted" : "rejected"
+            }));
+            if (result == InputResult.Accepted)
+            {
+                status.Text = "Sleep accepted. Windows is preparing to sleep; reconnect after waking the PC.";
+                sleepStopTimer.Start();
+            }
+            else status.Text = "Windows could not accept the sleep request. Check that the PC is awake and unlocked.";
+            return;
+        }
         switch (result)
         {
             case InputResult.Pong:
@@ -470,6 +525,7 @@ internal sealed class RemotePilotForm : Form
         if (terminated) return;
         terminated = true;
         watchdog.Stop();
+        sleepStopTimer.Stop();
         pairing.Pause();
         if (lease is not null) pairing.Release(lease);
         lease = null;
@@ -497,6 +553,7 @@ internal sealed class RemotePilotForm : Form
         SystemEvents.SessionSwitch -= SessionChanged;
         Stop("Disconnected.");
         watchdog.Dispose();
+        sleepStopTimer.Dispose();
         presenceTimer?.Dispose();
         http.Dispose();
         identity?.Dispose();

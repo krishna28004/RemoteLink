@@ -12,6 +12,8 @@
     <Compile Include="../../windows-companion/ControlInputSession.cs" Link="ControlInputSession.cs" />
     <Compile Include="../../windows-companion/HttpsControlFallback.cs" Link="HttpsControlFallback.cs" />
     <Compile Include="../../windows-companion/Input/InputCommand.cs" Link="InputCommand.cs" />
+    <Compile Include="../../windows-companion/Input/WindowsInput.cs" Link="WindowsInput.cs" />
+    <Compile Include="../../windows-companion/Input/WindowsPower.cs" Link="WindowsPower.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
   </ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'core/device_identity.dart';
 import 'core/lan_client.dart';
@@ -46,7 +47,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   final _linkInput = TextEditingController();
   final _textInput = TextEditingController();
   final _keyboardKey = GlobalKey();
-  final _keyboardController = ExpansionTileController();
+  final _keyboardController = ExpansibleController();
   final _trustedPcStore = TrustedPcStore();
   RemoteLinkInputClient? _client;
   List<TrustedPc> _trustedPcs = [];
@@ -504,7 +505,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
                 child: ListView(
                   padding: const EdgeInsets.only(bottom: 16),
                   children: [
-                    const DesktopPreviewPanel(),
+                    DesktopPreviewPanel(client: _client!),
                     const SizedBox(height: 12),
                     SizedBox(
                       height: 210,
@@ -673,7 +674,9 @@ String _diagnosticsText(Map<String, Object?> values) {
 }
 
 class DesktopPreviewPanel extends StatelessWidget {
-  const DesktopPreviewPanel({super.key});
+  const DesktopPreviewPanel({required this.client, super.key});
+
+  final RemoteLinkInputClient client;
 
   @override
   Widget build(BuildContext context) {
@@ -722,25 +725,71 @@ class DesktopPreviewPanel extends StatelessWidget {
                   ),
                 ],
               ),
-              const Spacer(),
-              Icon(
-                Icons.screen_share_outlined,
-                size: 34,
-                color: colors.onSurfaceVariant,
+              const SizedBox(height: 10),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: client.screenShareActive,
+                    builder: (context, sharing, _) {
+                      final renderer = client.screenRenderer;
+                      if (sharing && renderer != null) {
+                        return RTCVideoView(renderer);
+                      }
+                      return Container(
+                        width: double.infinity,
+                        color: colors.surfaceContainerLow,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.desktop_windows_outlined,
+                                size: 30, color: colors.onSurfaceVariant),
+                            const SizedBox(height: 7),
+                            Text(
+                              client.supportsScreenShare
+                                  ? 'Live desktop appears here'
+                                  : 'Live view requires a RemoteLink WebRTC session',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'The PC screen will appear here',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontWeight: FontWeight.w500),
+              ValueListenableBuilder<bool>(
+                valueListenable: client.screenShareActive,
+                builder: (context, sharing, _) => SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: !client.supportsScreenShare
+                        ? null
+                        : () {
+                            final ok = sharing
+                                ? client.stopScreenShare()
+                                : client.requestScreenShare();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(ok
+                                    ? sharing
+                                        ? 'Stop request sent.'
+                                        : 'Request sent. Approve screen sharing on the PC.'
+                                    : 'Could not send the screen-sharing request.'),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          },
+                    icon: Icon(sharing ? Icons.stop_screen_share : Icons.cast),
+                    label: Text(sharing ? 'Stop screen sharing' : 'Request live screen'),
+                  ),
+                ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                'Screen sharing is not connected yet.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
-              ),
-              const Spacer(),
             ],
           ),
         ),

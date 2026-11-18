@@ -42,7 +42,7 @@ internal static class SignalSocket
     private static async Task Receive(WebSocket socket, ChannelWriter<byte[]> outbox, Peer role, CancellationToken token)
     {
         byte[] buffer = new byte[MaxMessageSize];
-        bool descriptionSent = false;
+        string nextDescription = role == Peer.Phone ? "offer" : "answer";
         int candidates = 0;
         while (!token.IsCancellationRequested)
         {
@@ -57,12 +57,12 @@ internal static class SignalSocket
             } while (!result.EndOfMessage);
 
             var payload = buffer.AsMemory(0, length);
-            if (!TryClassify(payload, role, ref descriptionSent, ref candidates)) return;
+            if (!TryClassify(payload, ref nextDescription, ref candidates)) return;
             if (!outbox.TryWrite(payload.ToArray())) return;
         }
     }
 
-    private static bool TryClassify(ReadOnlyMemory<byte> payload, Peer role, ref bool descriptionSent, ref int candidates)
+    private static bool TryClassify(ReadOnlyMemory<byte> payload, ref string nextDescription, ref int candidates)
     {
         try
         {
@@ -72,15 +72,16 @@ internal static class SignalSocket
             switch (type.GetString())
             {
                 case "description":
-                    if (descriptionSent || !root.TryGetProperty("description", out var description) ||
+                    if (!root.TryGetProperty("description", out var description) ||
                         !description.TryGetProperty("type", out var kind) ||
-                        kind.GetString() != (role == Peer.Phone ? "offer" : "answer") ||
+                        kind.GetString() != nextDescription ||
                         !description.TryGetProperty("sdp", out var sdp) ||
                         sdp.GetString() is not { Length: > 0 and <= 16384 }) return false;
-                    descriptionSent = true;
+                    nextDescription = nextDescription == "offer" ? "answer" : "offer";
+                    candidates = 0;
                     return true;
                 case "candidate":
-                    return descriptionSent && ++candidates <= 64 &&
+                    return candidates < 64 && ++candidates <= 64 &&
                         root.TryGetProperty("candidate", out var candidate) &&
                         candidate.TryGetProperty("candidate", out var line) &&
                         line.GetString() is { Length: > 0 and <= 2048 };

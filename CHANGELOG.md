@@ -2,15 +2,18 @@
 
 ## Unreleased
 
-- Implemented the confirmed Sleep PC action on the authenticated local WebSocket and HTTPS fallback. Sleep is bound to the active approved lease, uses replay-protected request IDs, checks the interactive Windows desktop, returns acceptance before disconnecting, and calls only the fixed Windows sleep API. Physical sleep/resume behavior still needs user verification; Wake and screen streaming remain unavailable.
+- Added Android live desktop preview controls for authenticated RemoteLink WebRTC sessions, with Windows owner approval and OS display/window selection. The LAN and temporary HTTPS tunnel input transports do not carry video.
+- Added receive-only Android video negotiation and bounded alternating offer/answer renegotiation in the signaling service. Physical video streaming still needs a real-device test.
+- Added a one-click Windows development-pilot launcher that checks Cloudflare Tunnel and .NET 10 prerequisites, builds the tray package, and requires consent before starting the temporary public tunnel.
+- Android validation package version is now `0.2.2+4`; an ARM64 split release APK is built locally. It is debug-key signed for validation and is not a public, publisher-signed release.
+- Implemented Sleep PC over the authenticated local WebSocket/HTTPS paths and wired the same replay-protected request/response through the remote WebRTC controller and receiver. Both sleep paths still need physical verification; Wake-on-LAN remains unavailable.
 - Added a temporary Cloudflare Quick Tunnel mode for the normal Windows tray. The companion remains loopback-bound, validates the configured temporary Cloudflare host and proxy headers, and keeps its existing pairing, one-use control ticket, and input authorization checks.
 - Added a no-card cross-network pilot launcher and setup guide. The tunnel URL is temporary, and each new URL requires a fresh pairing QR.
-- Added a connected-screen UI concept for desktop preview, touchpad, compact controls, and corner PC power menu.
-- Added an honest “no live stream” state for the desktop preview and left Wake-on-LAN disabled until a supported route is configured. Sleep is enabled only on the authenticated local controller and still needs physical verification.
+- Added a desktop-preview panel alongside the touchpad and retained the corner PC power menu. Wake-on-LAN remains disabled until a supported route is configured.
 - Built an arm64 release-optimized validation APK at `android-app/build/app/outputs/flutter-apk/app-release.apk` (67.4 MB). It is currently debug-key signed and is not a publishable release. The debug APK is 211.7 MiB.
-- Added the staged security and implementation plan for sleep, wake, Windows sign-in boundaries, and WebRTC desktop sharing.
+- Added the staged security and implementation plan for sleep, wake, Windows sign-in boundaries, and WebRTC desktop sharing. See `docs/SCREEN_SHARING_AND_SETUP_STATUS.md` for current limits and setup status.
 
-- Continued remote-access integration groundwork: pairing QRs can carry the configured HTTPS signaling origin and the Windows PC's public identity; the Flutter app validates and securely remembers this metadata. The Windows presence agent mirrors locally approved phone keys into the remote registry and removes them on tray revocation. This does not yet establish Flutter WebRTC sessions or enable mobile-data control.
+- Added the Flutter remote WebRTC session client, Windows authenticated presence/session path, and persistent peer negotiation. These require a deployed reachable signaling service for real cross-network verification; the user's observed mobile-data session is the separate temporary HTTP/WebSocket tunnel path.
 - Recorded the user's physical LAN observation that pointer movement did not visibly stutter during the diagnostic capture. No pointer tuning change was made based on the elevated RTT tail alone.
 
 - Added a Flutter native WebRTC remote session client that reuses the existing device challenge, online-PC request mailbox, room signaling, ICE credentials, peer fingerprint proof, and reliable/motion DataChannels. Saved-device connection now selects that route when the pairing QR contains remote identity metadata and falls back to LAN on service/network unavailability. Remote Android-to-Windows operation remains unverified pending Windows build and a reachable signaling/TURN service.

@@ -2,8 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src https: wss: http://127.0.0.1:* ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https: wss: http://127.0.0.1:* ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="./receiver.css">
   <title>RemoteLink receiver</title>
-  <script type="module" src="./receiver.mjs"></script>
 </head>
+<body>
+  <main>
+    <h1>RemoteLink screen share</h1>
+    <p id="screen-status" role="status">Waiting for an approved phone connection.</p>
+    <div class="actions">
+      <button id="share-screen" type="button" disabled>Share this PC screen</button>
+      <button id="stop-sharing" type="button" disabled>Stop sharing</button>
+    </div>
+    <p class="privacy">Screen capture starts only after you approve it here and choose a screen or window in Windows.</p>
+  </main>
+  <script type="module" src="./receiver.mjs"></script>
+</body>
 </html>
