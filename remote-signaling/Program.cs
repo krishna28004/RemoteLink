@@ -6,11 +6,12 @@ using Microsoft.AspNetCore.RateLimiting;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
 var config = builder.Configuration.GetSection("RemoteLink");
 var provision = Secret("ProvisionKey");
-var turnSecret = Secret("TurnSecret");
-if (provision == turnSecret) throw new InvalidOperationException("Use different provisioning and TURN secrets.");
-string turnHost = config["TurnHost"] ?? "";
-if (Uri.CheckHostName(turnHost) != UriHostNameType.Dns)
-    throw new InvalidOperationException("Configure RemoteLink__TurnHost.");
+string? turnHost = string.IsNullOrWhiteSpace(config["TurnHost"]) ? null : config["TurnHost"];
+string? turnSecret = string.IsNullOrWhiteSpace(turnHost) ? null : Secret("TurnSecret");
+if (turnSecret is not null && provision == turnSecret)
+    throw new InvalidOperationException("Use different provisioning and TURN secrets.");
+if (turnHost is not null && Uri.CheckHostName(turnHost) != UriHostNameType.Dns)
+    throw new InvalidOperationException("Configure RemoteLink__TurnHost as a DNS host name.");
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Limits.MaxRequestBodySize = 64 * 1024;
@@ -169,19 +170,23 @@ app.MapPost("/v1/rooms/{id}/approve", (string id, Approval body, HttpContext htt
 app.MapDelete("/v1/rooms/{id}", (string id, HttpContext http) => rooms.Delete(id, Bearer(http)));
 app.MapGet("/v1/rooms/{id}/ice", (string id, HttpContext http) => Approved(id, http, (_, role) =>
 {
-    var expiry = DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeSeconds();
-    string username = $"{expiry}:{id}-{role.ToString().ToLowerInvariant()}";
-    string credential = Convert.ToBase64String(HMACSHA1.HashData(
-        Encoding.UTF8.GetBytes(turnSecret), Encoding.UTF8.GetBytes(username)));
-    return Results.Ok(new
+    var servers = new List<object>
     {
-        iceServers = new object[]
-        {
-            new { urls = new[] { $"stun:{turnHost}:3478" } },
-            new { urls = new[] { $"turn:{turnHost}:3478?transport=udp", $"turn:{turnHost}:3478?transport=tcp",
-                $"turns:{turnHost}:5349?transport=tcp" }, username, credential }
-        }
-    });
+        new { urls = new[] { "stun:stun.l.google.com:19302" } }
+    };
+    if (turnHost is not null && turnSecret is not null)
+    {
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeSeconds();
+        string username = $"{expiry}:{id}-{role.ToString().ToLowerInvariant()}";
+        string credential = Convert.ToBase64String(HMACSHA1.HashData(
+            Encoding.UTF8.GetBytes(turnSecret), Encoding.UTF8.GetBytes(username)));
+        servers.Add(new { urls = new[]
+            {
+                $"turn:{turnHost}:3478?transport=udp", $"turn:{turnHost}:3478?transport=tcp",
+                $"turns:{turnHost}:5349?transport=tcp"
+            }, username, credential });
+    }
+    return Results.Ok(new { iceServers = servers });
 }));
 app.MapPut("/v1/rooms/{id}/description", (string id, Description body, HttpContext http) =>
     Approved(id, http, (room, role) =>

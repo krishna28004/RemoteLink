@@ -2,15 +2,19 @@
 
 ## Current development pilot
 
-The simplest current setup for the maintainer is the temporary Cloudflare Quick Tunnel. It requires no domain, cloud account, credit card, router configuration, or copied IP address. It is not a permanent RemoteLink service.
+The current development setup uses temporary Cloudflare Quick Tunnels. It requires no domain, cloud account, credit card, router configuration, or copied IP address. It is not a permanent RemoteLink service.
 
 One-time Windows prerequisites:
 
 1. Install the official Windows 64-bit `cloudflared` MSI from [Cloudflare Downloads](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
-2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) so the development tray package can be built.
-3. In the RemoteLink folder, double-click `scripts/Start-RemoteLinkPilot.cmd`. It locates the repository relative to itself, checks prerequisites, builds the tray package, and starts the tunnel. No `cd` or manually typed script path is needed.
-4. Keep the setup window open, choose **Pair Device** from the Windows tray, scan its fresh QR in the Android app, and approve the matching phone request on Windows.
-5. Turn off phone Wi-Fi and connect using mobile data.
+2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) so the development tray and signaling service can be built.
+3. In the RemoteLink folder, double-click `scripts/Start-RemoteLinkWebRtcPilot.cmd`. It checks prerequisites, builds the existing tray and signaling service, creates an ephemeral provisioning secret in a child-process environment, starts a temporary signaling tunnel plus the controller tunnel, then opens the Windows tray. No `cd` or manually typed script path is needed.
+4. Keep the setup window open and the PC awake. Choose **Pair Device** from the Windows tray, scan its fresh QR in the Android app, and approve the phone on Windows. This one-time QR refresh saves the temporary signaling address with the paired PC.
+5. Select the saved PC and connect. Turn off phone Wi-Fi to test from mobile data.
+
+This WebRTC pilot uses public STUN for direct peer connections and has no TURN relay. Some NAT and firewall combinations will block the direct path; the separate temporary HTTP/WebSocket controller tunnel remains available. Both Quick Tunnel addresses change after restart, so pair again after starting a new pilot.
+
+For HTTP/WebSocket-only mobile control, `scripts/Start-RemoteLinkPilot.cmd` remains available. That path does not carry screen video.
 
 If a prerequisite is missing, the setup opens its official download page and tells the user to install it and double-click the launcher again. The Cloudflare MSI and .NET SDK are developer-pilot prerequisites; this is not the final consumer installation experience.
 
@@ -27,6 +31,6 @@ Users should not install a compiler or network connector, manage environment var
 
 ## Service configuration boundary
 
-The temporary tunnel has no app secrets to enter. Production service secrets must remain on the service/Windows host as protected configuration or environment variables; never put them in the Android app, pairing QR, repository, or screenshots. No service has been deployed by this setup guide.
+The temporary pilot needs no secrets from you. It generates a random provisioning key in the local signaling process environment and does not put that key in the Android app, QR code, repository, or logs. Running the WebRTC launcher temporarily exposes the local signaling service through a public Quick Tunnel; stopping the launcher removes that endpoint. Production service secrets must remain in protected service configuration or environment variables.
 
-For tunnel behavior and safety limits, read the [Cloudflare pilot guide](CLOUDFLARE_QUICK_TUNNEL_PILOT.md). For current product gaps, read the [development roadmap](../NEXT_DEVELOPMENT_ROADMAP.md).
+For tunnel behavior and safety limits, read the [Cloudflare pilot guide](CLOUDFLARE_QUICK_TUNNEL_PILOT.md) and [screen-sharing/setup status](SCREEN_SHARING_AND_SETUP_STATUS.md). For current product gaps, read the [development roadmap](../NEXT_DEVELOPMENT_ROADMAP.md).

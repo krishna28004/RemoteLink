@@ -8,9 +8,10 @@ internal static class RemoteSettings
 
     public static string? Origin()
     {
+        string? runtime = Environment.GetEnvironmentVariable("REMOTELINK_PILOT_ORIGIN");
+        if (!string.IsNullOrWhiteSpace(runtime)) return runtime.Trim();
         string? saved = File.Exists(path) ? File.ReadAllText(path).Trim() : null;
-        return !string.IsNullOrWhiteSpace(saved) ? saved :
-            Environment.GetEnvironmentVariable("REMOTELINK_PILOT_ORIGIN");
+        return !string.IsNullOrWhiteSpace(saved) ? saved : null;
     }
 
     public static void Save(string address)

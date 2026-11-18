@@ -15,12 +15,13 @@ The signaling service now permits the initial offer/answer plus subsequent alter
 - ADB currently reports no attached Android device, so installation and on-device streaming could not be verified from this workstation.
 - A real Android phone and the updated Windows remote-pilot package must be tested together.
 - The phone must use the public RemoteLink WebRTC signaling configuration and supported ICE path. The currently demonstrated Quick Tunnel controller path is WebSocket input and does not itself provide video.
+- A separate `Start-RemoteLinkWebRtcPilot.cmd` now prepares a temporary public signaling tunnel alongside the existing controller tunnel. It uses STUN-only direct ICE; it does not deploy a TURN relay or guarantee traversal through symmetric NAT/firewalls.
 - Live desktop streaming is not implemented for the LAN fallback yet.
 - The replay-protected sleep command is implemented in the local controller and wired into the authenticated WebRTC receiver and Android remote client. It still needs live LAN and remote-session sleep/resume tests; Wake-on-LAN is not configured.
 - RemoteLink does not collect, store, transmit, or inject the Windows sign-in password.
 
 ## First-run environment setup
 
-For a developer running the temporary cross-network pilot, double-click `scripts/Start-RemoteLinkPilot.cmd`. The launcher checks for the Cloudflare Tunnel connector and .NET 10 SDK, opens official download pages if missing, builds the Windows tray package, then asks before it starts a temporary public tunnel. No account, card, domain, or secrets are required for that temporary tunnel.
+For a developer running the temporary WebRTC pilot, double-click `scripts/Start-RemoteLinkWebRtcPilot.cmd`. The launcher checks for the Cloudflare Tunnel connector and .NET 10 SDK, opens official download pages if missing, builds the Windows tray and signaling service, then starts the temporary signaling tunnel and the existing controller tunnel. No account, card, domain, or TURN secret is required. A random provisioning key stays in the local signaling child process environment.
 
 This is not yet a consumer deployment. Ordinary users still need a signed Android release, a signed Windows installer, and a stable RemoteLink HTTPS/WSS signaling and TURN deployment. A temporary Quick Tunnel URL changes when restarted. Production secrets belong in server-side environment variables or protected host configuration.
