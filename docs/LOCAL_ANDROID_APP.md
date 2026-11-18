@@ -14,4 +14,4 @@ The Windows tray must stay running and the PC must be awake. The same HTTPS orig
 
 ## Verification still needed on the actual phone
 
-Confirm: initial pairing, home-screen installation, close/reopen without a link, pointer/click/scroll/keyboard input, pause/resume, and revocation. The code and package build are not a substitute for this phone test. This local PWA cannot connect over mobile data; that is the later Oracle signaling/TURN pilot. A native Android APK remains future work and does not block this local test.
+Confirm: initial pairing, home-screen installation, close/reopen without a link, pointer/click/scroll/keyboard input, pause/resume, and revocation. The code and package build are not a substitute for this phone test. The LAN controller cannot connect over mobile data by itself; use the temporary [Cloudflare Quick Tunnel pilot](CLOUDFLARE_QUICK_TUNNEL_PILOT.md) for a cross-network experiment. It does not provide TURN or a stable cloud service. A native Android APK remains future work and does not block this local test.

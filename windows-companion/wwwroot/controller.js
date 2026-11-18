@@ -10,6 +10,7 @@ const typing = pick("typing");
 const text = pick("text");
 const speed = pick("speed");
 const pad = pick("pad");
+const diagnostics = pick("diagnostics");
 const invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.protocol === "https:" && "serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -34,6 +35,52 @@ let rememberingFailed = false;
 let installPrompt;
 let lastControlDiagnosticAt = 0;
 let controlFailureMessage;
+let pingStarted = 0;
+const measurements = { transport: "none", sessionStarted: 0, sessionEnded: 0, generated: 0, sent: 0,
+  acknowledged: 0, coalesced: 0, droppedMotion: 0, queuePeak: 0, bufferPeak: 0,
+  queueWait: [], rtt: [], processing: [], connectionDrops: 0,
+  webSocketFailures: 0, lastDisconnect: "none" };
+function sample(list, value) {
+  if (!Number.isFinite(value) || value < 0) return;
+  list.push(value);
+  if (list.length > 120) list.shift();
+}
+function distribution(list) {
+  if (!list.length) return "not measured";
+  const sorted = [...list].sort((a, b) => a - b);
+  const at = fraction => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)].toFixed(1);
+  return `median ${at(0.5)} ms · P95 ${at(0.95)} ms · max ${at(1)} ms`;
+}
+function beginMeasurement(transport) {
+  Object.assign(measurements, { transport, sessionStarted: performance.now(), sessionEnded: 0, generated: 0,
+    sent: 0, acknowledged: 0, coalesced: 0, droppedMotion: 0,
+    queuePeak: 0, bufferPeak: 0, queueWait: [], rtt: [], processing: [] });
+  pingStarted = 0;
+}
+setInterval(() => {
+  const transport = ready ? measurements.transport : "disconnected";
+  const elapsed = measurements.sessionStarted
+    ? Math.floor(((ready ? performance.now() : measurements.sessionEnded || performance.now()) -
+        measurements.sessionStarted) / 1000) : 0;
+  if (ready && !fallback && socket)
+    measurements.bufferPeak = Math.max(measurements.bufferPeak, socket.bufferedAmount);
+  diagnostics.textContent = `Transport: ${transport}\n` +
+    `${ready ? "Current" : "Last"} connection: ${elapsed} s; values below reset on each connection\n` +
+    `Touch samples: ${measurements.generated}\nEvents sent: ${measurements.sent}\n` +
+    `Motion coalesced: ${measurements.coalesced}\nMotion dropped: ${measurements.droppedMotion}\n` +
+    (measurements.transport === "WebSocket"
+      ? `WebSocket send buffer peak: ${measurements.bufferPeak} bytes\n` +
+        `WebSocket heartbeat round trip: ${distribution(measurements.rtt)}\n`
+      : `HTTPS accepted: ${measurements.acknowledged}\n` +
+        `HTTPS queue: ${fallbackQueue.length} (peak ${measurements.queuePeak})\n` +
+        `HTTPS queue wait: ${distribution(measurements.queueWait)}\n` +
+        `HTTPS request round trip: ${distribution(measurements.rtt)}\n` +
+        `HTTPS server input processing: ${distribution(measurements.processing)}\n`) +
+    `Since page opened — connection drops: ${measurements.connectionDrops}; ` +
+    `WebSocket startup failures: ${measurements.webSocketFailures}\n` +
+    `Last unexpected disconnect: ${measurements.lastDisconnect}\n` +
+    `Round trip does not measure finger-to-pointer latency.`;
+}, 1000);
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
   installPrompt = event;
@@ -52,6 +99,7 @@ function show(message) {
 }
 
 function onReady(value) {
+  if (!value && ready) measurements.sessionEnded = performance.now();
   ready = value;
   controller.hidden = !value;
   pairing.hidden = value || approved;
@@ -62,20 +110,35 @@ function send(type, fields = {}) {
   if (!ready) return false;
   if (fallback) {
     const message = { v: 1, type, ...fields };
+    Object.defineProperty(message, "queuedAt", { value: performance.now() });
     const last = fallbackQueue.at(-1);
     if (type === "move" && last?.type === "move" &&
         Math.abs(last.dx + message.dx) <= 512 && Math.abs(last.dy + message.dy) <= 512) {
       last.dx += message.dx;
       last.dy += message.dy;
+      measurements.coalesced++;
     } else {
-      if (fallbackQueue.length >= 64) return false;
+      if (fallbackQueue.length >= 64) {
+        if (type === "move") { measurements.droppedMotion++; return false; }
+        const staleMove = fallbackQueue.findIndex(item => item.type === "move");
+        if (staleMove < 0) { show("Input queue busy. Try that action again."); return false; }
+        fallbackQueue.splice(staleMove, 1);
+        measurements.droppedMotion++;
+      }
       fallbackQueue.push(message);
+      measurements.queuePeak = Math.max(measurements.queuePeak, fallbackQueue.length);
     }
     void drainFallback();
     return true;
   }
-  if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 4096) return false;
+  if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 4096) {
+    if (type === "move") measurements.droppedMotion++;
+    else show("Input connection busy. Try that action again.");
+    return false;
+  }
   socket.send(JSON.stringify({ v: 1, type, ...fields }));
+  measurements.sent++;
+  measurements.bufferPeak = Math.max(measurements.bufferPeak, socket.bufferedAmount);
   return true;
 }
 
@@ -267,11 +330,12 @@ async function startFallback() {
     backoff = 250;
     pongAt = performance.now();
     controlFailureMessage = undefined;
+    beginMeasurement("HTTPS requests");
     onReady(true);
     show(rememberingFailed ? "Connected over HTTPS. This phone was not saved; pair again next time." : "Connected over HTTPS");
     heartbeat = setInterval(() => {
       if (performance.now() - pongAt > 12000) {
-        stopFallback();
+        stopFallback("HTTPS heartbeat timed out");
         schedule("HTTPS control interrupted. Reconnecting…");
       } else if (!fallbackQueue.length) send("ping");
     }, 5000);
@@ -289,6 +353,9 @@ async function drainFallback() {
   try {
     while (fallback && fallbackQueue.length) {
       const message = fallbackQueue.shift();
+      sample(measurements.queueWait, performance.now() - message.queuedAt);
+      const started = performance.now();
+      measurements.sent++;
       const response = await request("/api/v1/control-http/input", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(message),
@@ -298,18 +365,26 @@ async function drainFallback() {
         continue;
       }
       if (!response.ok) throw new Error("HTTPS input failed");
+      measurements.acknowledged++;
+      sample(measurements.rtt, performance.now() - started);
+      const serverTiming = /^input;dur=([0-9.]+)$/.exec(response.headers.get("Server-Timing") ?? "");
+      if (serverTiming) sample(measurements.processing, Number(serverTiming[1]));
       pongAt = performance.now();
     }
   } catch {
-    stopFallback();
+    stopFallback("HTTPS request failed");
     if (!stopped) schedule("HTTPS control interrupted. Reconnecting…");
   } finally {
     fallbackSending = false;
   }
 }
 
-function stopFallback() {
+function stopFallback(reason) {
   if (!fallback) return;
+  if (reason) {
+    measurements.connectionDrops++;
+    measurements.lastDisconnect = reason;
+  }
   fallback = false;
   fallbackQueue = [];
   clearInterval(heartbeat);
@@ -352,23 +427,31 @@ async function openSocket() {
       controlFailureMessage = undefined;
       backoff = 250;
       pongAt = performance.now();
+      beginMeasurement("WebSocket");
       onReady(true);
       show(rememberingFailed ? "Connected. This phone was not saved; pair again next time." : "Connected");
       heartbeat = setInterval(() => {
         if (performance.now() - pongAt > 12000) {
           current.close();
         } else {
-          send("ping");
+          if (!pingStarted && send("ping")) pingStarted = performance.now();
         }
-      }, 5000);
+      }, 2000);
     } else if (message.type === "pong") {
       pongAt = performance.now();
+      if (pingStarted) sample(measurements.rtt, pongAt - pingStarted);
+      pingStarted = 0;
     } else if (message.code === "input-unavailable") {
       show("Windows could not accept input");
     }
   });
   current.addEventListener("close", (event) => {
     if (socket !== current) return;
+    if (!stopped && connected) {
+      measurements.connectionDrops++;
+      measurements.lastDisconnect = `WebSocket closed (${event.code}` +
+        (event.reason ? `: ${event.reason.slice(0, 40)}` : "") + ")";
+    } else if (!stopped && event.code === 1006) measurements.webSocketFailures++;
     clearInterval(heartbeat);
     socket = undefined;
     onReady(false);
@@ -426,8 +509,9 @@ function flush(now) {
   const dy = clamp(moveY, 512);
   if (dx || dy) {
     send("move", { dx, dy });
-    moveX -= Math.trunc(moveX);
-    moveY -= Math.trunc(moveY);
+    // Keep the unsent remainder when a large relative movement is clamped.
+    moveX -= dx;
+    moveY -= dy;
   }
   const x = clamp(wheelX / 24, 16);
   const y = clamp(wheelY / 24, 16);
@@ -436,6 +520,8 @@ function flush(now) {
     wheelX %= 24;
     wheelY %= 24;
   }
+  if ((Math.abs(moveX) >= 1 || Math.abs(moveY) >= 1) && ready)
+    frame = requestAnimationFrame(flush);
 }
 
 pad.addEventListener("pointerdown", (event) => {
@@ -455,6 +541,7 @@ pad.addEventListener("pointerdown", (event) => {
 pad.addEventListener("pointermove", (event) => {
   const point = pointers.get(event.pointerId);
   if (!point) return;
+  measurements.generated++;
   const dx = event.clientX - point.x;
   const dy = event.clientY - point.y;
   point.x = event.clientX;
@@ -475,7 +562,8 @@ pad.addEventListener("pointerup", (event) => {
   if (!point) return;
   flush();
   pointers.delete(event.pointerId);
-  if (tapCandidate && performance.now() - point.time < 350) send("click", { button: "left" });
+  if (tapCandidate && performance.now() - point.time < 350 && !send("click", { button: "left" }))
+    show("Tap was not sent. Try again.");
   tapCandidate = false;
 });
 pad.addEventListener("pointercancel", clearGesture);
@@ -484,10 +572,14 @@ pad.addEventListener("lostpointercapture", (event) => {
 });
 
 for (const button of document.querySelectorAll("[data-click]")) {
-  button.addEventListener("click", () => send("click", { button: button.dataset.click }));
+  button.addEventListener("click", () => {
+    if (!send("click", { button: button.dataset.click })) show("Click was not sent. Try again.");
+  });
 }
 for (const button of document.querySelectorAll("[data-key]")) {
-  button.addEventListener("click", () => send("key", { key: button.dataset.key }));
+  button.addEventListener("click", () => {
+    if (!send("key", { key: button.dataset.key })) show("Key was not sent. Try again.");
+  });
 }
 keyboard.addEventListener("click", () => {
   typing.hidden = !typing.hidden;
@@ -521,7 +613,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden || stopped || !approved) return;
   if (ready && performance.now() - pongAt > 12000) {
     socket?.close();
-    if (fallback) { stopFallback(); schedule(); }
+    if (fallback) { stopFallback("App resumed after stale connection"); schedule(); }
   }
   else if (!socket && !fallback) {
     clearTimeout(retry);

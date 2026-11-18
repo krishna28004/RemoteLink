@@ -16,6 +16,8 @@ The remote pilot still uses temporary signaling rooms, with a maximum lifetime o
 
 ## Operator setup for development
 
+For a quick, temporary mobile-data experiment that preserves the local controller, see [Cloudflare Quick Tunnel pilot](CLOUDFLARE_QUICK_TUNNEL_PILOT.md). This is only an outbound HTTPS/WSS path to the awake PC; it is not durable presence, WebRTC, or TURN.
+
 1. Generate two separate random secrets, at least 32 characters each. Inject them into the signaling service as `RemoteLink__ProvisionKey` and `RemoteLink__TurnSecret`. Set `RemoteLink__TurnHost` to your TURN hostname. The provisioning key is for a developer or provisioning service only. Keep it out of installed apps and browser assets.
 2. Run `dotnet run --project remote-signaling`. For off-host testing, use a trusted TLS edge on the same machine that forwards HTTPS and WebSocket upgrades to port 5090 on loopback. Set `RemoteLink__BrowserOrigin` to that exact HTTPS origin. Preserve Authorization and WebSocket subprotocol headers, and exclude both from logs along with request bodies. Serve the future browser client on the same HTTPS origin as signaling.
 3. Configure coturn from the example with your relay address and trusted TLS certificate. Keep the generated config private. Open UDP and TCP 3478, TCP 5349 and UDP 49160–49259 on that host. Restrict relay egress from reaching private networks, instance metadata and local services at the firewall as well as in coturn. The signaling and coturn shared TURN secret must match.

@@ -1,10 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'pairing_link.dart';
 
-class RemoteLinkLanClient {
+abstract interface class RemoteLinkInputClient {
+  bool get connected;
+  bool get supportsSleep;
+  Map<String, Object?> get diagnostics;
+  void recordPointerSample();
+  void recordFrameDelay(double delayMs);
+  void recordPointerFrame({required int coalesced, required bool sent});
+  bool send(String type, [Map<String, Object?> fields = const {}]);
+  Future<bool> requestSleep();
+  Future<void> close();
+}
+
+class RemoteLinkLanClient implements RemoteLinkInputClient {
   RemoteLinkLanClient(this.link, {required this.onStatus}) {
     final pinnedRoot = link.trustedCertificatePem;
     _http = HttpClient(
@@ -24,9 +37,82 @@ class RemoteLinkLanClient {
   String? _pendingCookie;
   String? _session;
   DateTime? _lastPong;
+  Stopwatch? _pingTimer;
+  final List<double> _rttSamples = [];
+  final List<double> _frameDelaySamples = [];
+  final Map<String, Completer<bool>> _pendingPowerResults = {};
+  int _pointerGenerated = 0;
+  int _pointerSent = 0;
+  int _pointerCoalesced = 0;
+  int _pointerDropped = 0;
+  int? _serverReceived;
+  int? _serverMovesReceived;
+  double? _serverApplyMs;
+  int _connectionInterruptions = 0;
+  String _transport = 'Disconnected';
   bool _closed = false;
 
+  @override
   bool get connected => _socket?.readyState == WebSocket.open;
+
+  @override
+  bool get supportsSleep => true;
+
+  @override
+  Map<String, Object?> get diagnostics {
+    final samples = List<double>.of(_rttSamples)..sort();
+    double percentile(double fraction) => samples.isEmpty
+        ? 0
+        : samples[((samples.length - 1) * fraction).round()];
+    return {
+      'transport': _transport,
+      'connected': connected,
+      'pointerGenerated': _pointerGenerated,
+      'pointerSent': _pointerSent,
+      'pointerCoalesced': _pointerCoalesced,
+      'pointerDropped': _pointerDropped,
+      'queueDepth': null,
+      'serverReceived': _serverReceived,
+      'serverMovesReceived': _serverMovesReceived,
+      'rttMedianMs': percentile(.5),
+      'rttP95Ms': percentile(.95),
+      'rttMaxMs': _rttSamples.isEmpty
+          ? 0
+          : _rttSamples.reduce((a, b) => a > b ? a : b),
+      'frameDelayMedianMs': _percentile(_frameDelaySamples, .5),
+      'frameDelayP95Ms': _percentile(_frameDelaySamples, .95),
+      'frameDelayMaxMs': _frameDelaySamples.isEmpty
+          ? 0
+          : _frameDelaySamples.reduce((a, b) => a > b ? a : b),
+      'serverApplyMs': _serverApplyMs,
+      'interruptions': _connectionInterruptions,
+    };
+  }
+
+  @override
+  void recordPointerSample() => _pointerGenerated++;
+
+  @override
+  void recordFrameDelay(double delayMs) {
+    _frameDelaySamples.add(delayMs);
+    if (_frameDelaySamples.length > 4000) _frameDelaySamples.removeAt(0);
+  }
+
+  @override
+  void recordPointerFrame({required int coalesced, required bool sent}) {
+    _pointerCoalesced += coalesced;
+    if (sent) {
+      _pointerSent++;
+    } else {
+      _pointerDropped++;
+    }
+  }
+
+  static double _percentile(List<double> values, double fraction) {
+    if (values.isEmpty) return 0;
+    final sorted = List<double>.of(values)..sort();
+    return sorted[((sorted.length - 1) * fraction).round()];
+  }
 
   Future<Map<String, dynamic>> _post(
     String path, {
@@ -159,6 +245,7 @@ class RemoteLinkLanClient {
       customClient: _http,
     ).timeout(const Duration(seconds: 8));
     _socket = socket;
+    _transport = 'WebSocket';
     final ready = Completer<void>();
     socket.listen(
       (data) {
@@ -171,8 +258,31 @@ class RemoteLinkLanClient {
               onStatus('Connected over secure WebSocket');
             case 'pong':
               _lastPong = DateTime.now();
+              final pingTimer = _pingTimer;
+              if (pingTimer != null) {
+                _rttSamples.add(pingTimer.elapsedMicroseconds / 1000);
+                if (_rttSamples.length > 120) _rttSamples.removeAt(0);
+                _pingTimer = null;
+              }
+              if (message['received'] is num) {
+                _serverReceived = (message['received'] as num).toInt();
+              }
+              if (message['movesReceived'] is num) {
+                _serverMovesReceived = (message['movesReceived'] as num)
+                    .toInt();
+              }
+              if (message['serverApplyMs'] is num) {
+                _serverApplyMs = (message['serverApplyMs'] as num).toDouble();
+              }
             case 'error':
               onStatus('PC input unavailable: ${message['code']}');
+            case 'power-result':
+              final id = message['requestId'];
+              if (id is String && message['status'] is String) {
+                _pendingPowerResults.remove(id)?.complete(
+                  message['status'] == 'accepted',
+                );
+              }
           }
         } on FormatException {
           onStatus('PC sent an invalid control message.');
@@ -189,6 +299,12 @@ class RemoteLinkLanClient {
           ready.completeError(StateError('PC closed the control link.'));
         }
         _heartbeat?.cancel();
+        for (final result in _pendingPowerResults.values) {
+          if (!result.isCompleted) result.complete(false);
+        }
+        _pendingPowerResults.clear();
+        if (!_closed) _connectionInterruptions++;
+        _transport = 'Disconnected';
         onStatus('Disconnected from PC');
       },
       cancelOnError: true,
@@ -201,25 +317,63 @@ class RemoteLinkLanClient {
         unawaited(socket.close());
         onStatus('Control link timed out. Reconnect from the PC.');
       } else {
-        send('ping');
+        if (_pingTimer == null) {
+          final timer = Stopwatch()..start();
+          if (send('ping')) _pingTimer = timer;
+        }
       }
     });
   }
 
+  @override
   bool send(String type, [Map<String, Object?> fields = const {}]) {
     final socket = _socket;
     if (_closed || socket?.readyState != WebSocket.open) return false;
-    socket!.add(jsonEncode({'v': 1, 'type': type, ...fields}));
-    return true;
+    try {
+      socket!.add(jsonEncode({'v': 1, 'type': type, ...fields}));
+      return true;
+    } on StateError {
+      return false;
+    } on WebSocketException {
+      return false;
+    }
   }
 
+  @override
+  Future<bool> requestSleep() async {
+    if (!connected) return false;
+    final random = Random.secure();
+    final requestId = List<int>.generate(16, (_) => random.nextInt(256))
+        .map((value) => value.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final result = Completer<bool>();
+    _pendingPowerResults[requestId] = result;
+    if (!send('sleep', {'requestId': requestId})) {
+      _pendingPowerResults.remove(requestId);
+      return false;
+    }
+    try {
+      return await result.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      return false;
+    } finally {
+      _pendingPowerResults.remove(requestId);
+    }
+  }
+
+  @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
     await _socket?.close();
+    for (final result in _pendingPowerResults.values) {
+      if (!result.isCompleted) result.complete(false);
+    }
+    _pendingPowerResults.clear();
     _http.close(force: true);
     _session = null;
     _pendingCookie = null;
+    _transport = 'Disconnected';
   }
 }

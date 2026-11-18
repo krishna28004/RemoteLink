@@ -16,6 +16,8 @@ internal sealed class Pairing
     private DateTimeOffset ticketExpires;
     private CancellationTokenSource? active;
     private bool paused;
+    private readonly HashSet<string> completedSleepRequests = new(StringComparer.Ordinal);
+    private readonly Queue<string> sleepRequestOrder = new();
 
     public Pairing(bool startPaused = false) => paused = startPaused;
 
@@ -150,10 +152,11 @@ internal sealed class Pairing
         {
             duplicate = false;
             if (paused) return null;
+            // A one-use upgrade ticket is never a substitute for the approved session.
+            if (!IsApproved(credential)) return null;
             bool validTicket = DateTimeOffset.UtcNow < ticketExpires && Matches(ticket, ticketHash);
+            if (ticket is not null && !validTicket) return null;
             if (validTicket) ticketHash = null;
-            if (!IsApproved(credential) && !validTicket)
-                return null;
             if (active is not null)
             {
                 duplicate = true;
@@ -170,6 +173,22 @@ internal sealed class Pairing
     {
         lock (gate)
             return active == lease && !lease.IsCancellationRequested && DateTimeOffset.UtcNow < sessionExpires && send();
+    }
+
+    public bool ApplySleep(CancellationTokenSource lease, string requestId, Func<bool> schedule)
+    {
+        lock (gate)
+        {
+            if (active != lease || lease.IsCancellationRequested || DateTimeOffset.UtcNow >= sessionExpires || paused)
+                return false;
+            if (completedSleepRequests.Contains(requestId)) return true;
+            if (!schedule()) return false;
+            completedSleepRequests.Add(requestId);
+            sleepRequestOrder.Enqueue(requestId);
+            while (sleepRequestOrder.Count > 1024)
+                completedSleepRequests.Remove(sleepRequestOrder.Dequeue());
+            return true;
+        }
     }
 
     public void Release(CancellationTokenSource lease)

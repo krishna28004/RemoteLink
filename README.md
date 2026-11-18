@@ -4,7 +4,9 @@ RemoteLink is a local Wi-Fi controller for Windows. It has a Flutter/Dart Androi
 
 RemoteLink's internet mode is under development. The phone client includes an installable PWA shell on a deployed HTTPS origin, but Android APK packaging and real mobile-data verification remain. See the [WebRTC, signaling and TURN implementation](docs/REMOTE_CONNECTIVITY.md).
 
-The local HTTPS phone controller is also installable on Android and can sign in again with a saved device key. Follow the [local Android app setup and verification guide](docs/LOCAL_ANDROID_APP.md). A [zero-cost Oracle Always Free pilot guide](docs/ORACLE_FREE_PILOT.md) is prepared for later; no cloud deployment is required for local development.
+The local HTTPS phone controller is also installable on Android and can sign in again with a saved device key. Follow the [local Android app setup and verification guide](docs/LOCAL_ANDROID_APP.md). For a temporary no-card mobile-data experiment, see the [Cloudflare Quick Tunnel pilot](docs/CLOUDFLARE_QUICK_TUNNEL_PILOT.md); a permanent remote service is not deployed.
+
+For a no-card mobile-data experiment, use the [temporary Cloudflare Quick Tunnel pilot](docs/CLOUDFLARE_QUICK_TUNNEL_PILOT.md). It routes public HTTPS/WSS to the loopback-only Windows controller; it is not the production signaling/presence service or a TURN deployment.
 
 If the phone reaches the local HTTPS page but its secure WebSocket fails, the controller tries an authenticated HTTPS input fallback. The tray reports **Phone connected (HTTPS)** when it succeeds. This fallback is for the local Wi-Fi controller; real Android performance and internet control still require separate verification.
 

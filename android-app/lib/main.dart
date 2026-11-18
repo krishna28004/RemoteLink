@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -7,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'core/device_identity.dart';
 import 'core/lan_client.dart';
 import 'core/pairing_link.dart';
+import 'core/remote_webrtc_client.dart';
 import 'core/trusted_pc_store.dart';
 
 void main() {
@@ -43,8 +45,10 @@ class RemoteLinkHome extends StatefulWidget {
 class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   final _linkInput = TextEditingController();
   final _textInput = TextEditingController();
+  final _keyboardKey = GlobalKey();
+  final _keyboardController = ExpansionTileController();
   final _trustedPcStore = TrustedPcStore();
-  RemoteLinkLanClient? _client;
+  RemoteLinkInputClient? _client;
   List<TrustedPc> _trustedPcs = [];
   String _status = 'Scan the temporary pairing QR shown on your PC.';
   bool _connected = false;
@@ -82,6 +86,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   void dispose() {
     _linkInput.dispose();
     _textInput.dispose();
+    _keyboardController.dispose();
     final client = _client;
     if (client != null) unawaited(client.close());
     super.dispose();
@@ -131,6 +136,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
               ? null
               : utf8.decode(certificatePem),
           privateScalarHex: identity.privateScalarHex,
+          remoteOrigin: link.remoteOrigin,
+          remotePcId: link.remotePcId,
+          remotePcKey: link.remotePcKey,
+          phonePublicKey: identity.publicKey,
         );
         final devices = [..._trustedPcs.where((d) => d.id != deviceId), record];
         await _trustedPcStore.save(devices);
@@ -190,22 +199,41 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
           ? null
           : utf8.encode(device.certificatePem!),
     );
-    final client = RemoteLinkLanClient(
-      link,
-      onStatus: (message) {
-        if (mounted) setState(() => _status = message);
-      },
-    );
+    void onStatus(String message) {
+      if (mounted) setState(() => _status = message);
+    }
+
+    final RemoteLinkInputClient client =
+        device.remoteOrigin != null &&
+            device.remotePcId != null &&
+            device.remotePcKey != null
+        ? RemoteLinkRemoteClient(device, onStatus: onStatus)
+        : RemoteLinkLanClient(link, onStatus: onStatus);
     _client = client;
     try {
-      await client.authenticateDevice(
-        id: device.id,
-        signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
-          device.privateScalarHex,
-          '${device.id}:$nonce',
-        ),
-      );
-      await client.connect();
+      if (client is RemoteLinkRemoteClient) {
+        try {
+          await client.connect();
+        } on SocketException {
+          await client.close();
+          await _connectLanFallback(device, link, onStatus);
+        } on TimeoutException {
+          await client.close();
+          await _connectLanFallback(device, link, onStatus);
+        } on HttpException {
+          await client.close();
+          await _connectLanFallback(device, link, onStatus);
+        }
+      } else if (client is RemoteLinkLanClient) {
+        await client.authenticateDevice(
+          id: device.id,
+          signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
+            device.privateScalarHex,
+            '${device.id}:$nonce',
+          ),
+        );
+        await client.connect();
+      }
       if (mounted) {
         setState(() {
           _connected = true;
@@ -234,6 +262,29 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _connectLanFallback(
+    TrustedPc device,
+    PairingLink link,
+    void Function(String) onStatus,
+  ) async {
+    onStatus('Remote connection unavailable; trying the saved LAN connection…');
+    final lan = RemoteLinkLanClient(link, onStatus: onStatus);
+    _client = lan;
+    try {
+      await lan.authenticateDevice(
+        id: device.id,
+        signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
+          device.privateScalarHex,
+          '${device.id}:$nonce',
+        ),
+      );
+      await lan.connect();
+    } catch (_) {
+      await lan.close();
+      rethrow;
     }
   }
 
@@ -305,9 +356,51 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
     if (_client?.send('text', {'text': value}) == true) _textInput.clear();
   }
 
+  void _openPowerMenu() {
+    final client = _client;
+    if (client == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => _PowerMenu(
+        client: client,
+        onSleepAccepted: () {
+          if (!mounted) return;
+          setState(() {
+            _connected = false;
+            _status = 'Sleep request accepted. PC is going to sleep…';
+          });
+        },
+      ),
+    );
+  }
+
+  void _openKeyboard() {
+    _keyboardController.expand();
+    final tileContext = _keyboardKey.currentContext;
+    if (tileContext != null) {
+      unawaited(
+        Scrollable.ensureVisible(
+          tileContext,
+          duration: const Duration(milliseconds: 180),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('RemoteLink')),
+    appBar: AppBar(
+      title: const Text('RemoteLink'),
+      actions: [
+        if (_connected)
+          IconButton(
+            tooltip: 'PC power controls',
+            onPressed: _openPowerMenu,
+            icon: const Icon(Icons.power_settings_new),
+          ),
+      ],
+    ),
     body: SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -408,91 +501,145 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
               ),
             ] else ...[
               Expanded(
-                child: Touchpad(client: _client!, sensitivity: _sensitivity),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => _send('click', {'button': 'left'}),
-                      child: const Text('Left click'),
+                child: ListView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  children: [
+                    const DesktopPreviewPanel(),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 210,
+                      child: Touchpad(
+                        client: _client!,
+                        sensitivity: _sensitivity,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => _send('click', {'button': 'right'}),
-                      child: const Text('Right click'),
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  const Text('Sensitivity'),
-                  Expanded(
-                    child: Slider(
-                      value: _sensitivity,
-                      min: 0.5,
-                      max: 2.5,
-                      onChanged: (value) =>
-                          setState(() => _sensitivity = value),
-                    ),
-                  ),
-                ],
-              ),
-              ExpansionTile(
-                title: const Text('Keyboard'),
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _textInput,
-                          decoration: const InputDecoration(
-                            hintText: 'Text to send',
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonal(
+                            onPressed: () => _send('click', {'button': 'left'}),
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.mouse_outlined),
+                                SizedBox(height: 4),
+                                Text('Left click'),
+                              ],
+                            ),
                           ),
-                          onSubmitted: (_) => _sendText(),
                         ),
-                      ),
-                      IconButton(
-                        onPressed: _sendText,
-                        icon: const Icon(Icons.send),
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final key in [
-                        'Enter',
-                        'Backspace',
-                        'Escape',
-                        'Tab',
-                        'Delete',
-                        'ArrowLeft',
-                        'ArrowRight',
-                        'ArrowUp',
-                        'ArrowDown',
-                        'Home',
-                        'End',
-                        'PageUp',
-                        'PageDown',
-                        for (var number = 1; number <= 12; number++) 'F$number',
-                      ])
-                        TextButton(
-                          onPressed: () => _send('key', {'key': key}),
-                          child: Text(key),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.tonal(
+                            onPressed: () =>
+                                _send('click', {'button': 'right'}),
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.ads_click_outlined),
+                                SizedBox(height: 4),
+                                Text('Right click'),
+                              ],
+                            ),
+                          ),
                         ),
-                    ],
-                  ),
-                ],
-              ),
-              TextButton.icon(
-                onPressed: () => unawaited(_disconnect()),
-                icon: const Icon(Icons.power_settings_new),
-                label: const Text('Disconnect'),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.tonal(
+                            onPressed: _openKeyboard,
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.keyboard_outlined),
+                                SizedBox(height: 4),
+                                Text('Keyboard'),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        const Text('Sensitivity'),
+                        Expanded(
+                          child: Slider(
+                            value: _sensitivity,
+                            min: 0.5,
+                            max: 2.5,
+                            onChanged: (value) =>
+                                setState(() => _sensitivity = value),
+                          ),
+                        ),
+                      ],
+                    ),
+                    ExpansionTile(
+                      title: const Text('Connection diagnostics'),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                          child: ConnectionDiagnostics(client: _client!),
+                        ),
+                      ],
+                    ),
+                    ExpansionTile(
+                      key: _keyboardKey,
+                      controller: _keyboardController,
+                      title: const Text('Keyboard'),
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _textInput,
+                                decoration: const InputDecoration(
+                                  hintText: 'Text to send',
+                                ),
+                                onSubmitted: (_) => _sendText(),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: _sendText,
+                              icon: const Icon(Icons.send),
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final key in [
+                              'Enter',
+                              'Backspace',
+                              'Escape',
+                              'Tab',
+                              'Delete',
+                              'ArrowLeft',
+                              'ArrowRight',
+                              'ArrowUp',
+                              'ArrowDown',
+                              'Home',
+                              'End',
+                              'PageUp',
+                              'PageDown',
+                              for (var number = 1; number <= 12; number++)
+                                'F$number',
+                            ])
+                              TextButton(
+                                onPressed: () => _send('key', {'key': key}),
+                                child: Text(key),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    TextButton.icon(
+                      onPressed: () => unawaited(_disconnect()),
+                      icon: const Icon(Icons.link_off),
+                      label: const Text('Disconnect'),
+                    ),
+                  ],
+                ),
               ),
             ],
           ],
@@ -500,6 +647,262 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
       ),
     ),
   );
+}
+
+String _diagnosticsText(Map<String, Object?> values) {
+  String number(String key) => values[key]?.toString() ?? '—';
+  String milliseconds(String key) =>
+      '${(values[key] as num?)?.toStringAsFixed(1) ?? '—'} ms';
+  return 'Transport: ${number('transport')}\n'
+      'Status: ${values['connected'] == true ? 'Connected' : 'Disconnected'}\n'
+      'Pointer samples: ${number('pointerGenerated')}\n'
+      'Movement frames submitted: ${number('pointerSent')}\n'
+      'Movement coalesced: ${number('pointerCoalesced')}\n'
+      'Movement dropped: ${number('pointerDropped')}\n'
+      'Windows events accepted: ${number('serverReceived')}\n'
+      'Windows movement events accepted: ${number('serverMovesReceived')}\n'
+      'Heartbeat RTT median: ${milliseconds('rttMedianMs')} · '
+      'P95: ${milliseconds('rttP95Ms')} · max: ${milliseconds('rttMaxMs')}\n'
+      '16 ms flush schedule excess median: ${milliseconds('frameDelayMedianMs')} · '
+      'P95: ${milliseconds('frameDelayP95Ms')} · max: ${milliseconds('frameDelayMaxMs')}\n'
+      'Last Windows input apply: ${milliseconds('serverApplyMs')}\n'
+      'Pending movement is coalesced · WebSocket send buffer: not exposed by Dart API\n'
+      'Network send queue depth: not available from Dart WebSocket API\n'
+      'Unexpected disconnects: ${number('interruptions')}\n'
+      'RTT is heartbeat round trip, not visible cursor latency.';
+}
+
+class DesktopPreviewPanel extends StatelessWidget {
+  const DesktopPreviewPanel({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [colors.surfaceContainerHigh, colors.surfaceContainerLow],
+          ),
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.desktop_windows_outlined, color: colors.primary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Desktop preview',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      child: Text(
+                        'NOT CONNECTED',
+                        style: TextStyle(fontSize: 10),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Icon(
+                Icons.screen_share_outlined,
+                size: 34,
+                color: colors.onSurfaceVariant,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'The PC screen will appear here',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Screen sharing is not connected yet.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PowerMenu extends StatefulWidget {
+  const _PowerMenu({required this.client, required this.onSleepAccepted});
+
+  final RemoteLinkInputClient client;
+  final VoidCallback onSleepAccepted;
+
+  @override
+  State<_PowerMenu> createState() => _PowerMenuState();
+}
+
+class _PowerMenuState extends State<_PowerMenu> {
+  bool _sending = false;
+
+  Future<void> _sleep() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Put this PC to sleep?'),
+        content: const Text(
+          'RemoteLink will disconnect. You can wake the PC using its power button or a supported wake feature. Windows sign-in must be completed on the PC.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Sleep PC'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _sending = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final accepted = await widget.client.requestSleep();
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (accepted) {
+      widget.onSleepAccepted();
+      navigator.pop();
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Sleep request accepted. Disconnecting…')),
+      );
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('The PC did not accept the sleep request. It may be locked or disconnected.'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(8, 8, 8, 12),
+              child: Text(
+                'PC power',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+            ),
+            ListTile(
+              enabled: widget.client.supportsSleep && !_sending,
+              onTap: widget.client.supportsSleep && !_sending ? _sleep : null,
+              leading: Icon(Icons.bedtime_outlined, color: colors.primary),
+              title: const Text('Sleep PC'),
+              subtitle: Text(
+                _sending
+                    ? 'Waiting for the PC…'
+                    : widget.client.supportsSleep
+                    ? 'Ask Windows to sleep after confirmation.'
+                    : 'Available on the local control connection only.',
+              ),
+              trailing: _sending
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : widget.client.supportsSleep
+                  ? const Icon(Icons.chevron_right)
+                  : const Icon(Icons.lock_outline),
+            ),
+            ListTile(
+              enabled: false,
+              leading: const Icon(Icons.power_settings_new),
+              title: const Text('Wake PC'),
+              subtitle: const Text('Wake-on-LAN is not configured.'),
+              trailing: const Icon(Icons.lock_outline),
+            ),
+            const Divider(height: 12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.shield_outlined, color: colors.primary, size: 20),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Windows sign-in stays on your PC. RemoteLink will not collect or send your password.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ConnectionDiagnostics extends StatefulWidget {
+  const ConnectionDiagnostics({required this.client, super.key});
+
+  final RemoteLinkInputClient client;
+
+  @override
+  State<ConnectionDiagnostics> createState() => _ConnectionDiagnosticsState();
+}
+
+class _ConnectionDiagnosticsState extends State<ConnectionDiagnostics> {
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Text(_diagnosticsText(widget.client.diagnostics));
 }
 
 class ScanPage extends StatefulWidget {
@@ -533,7 +936,7 @@ class _ScanPageState extends State<ScanPage> {
 class Touchpad extends StatefulWidget {
   const Touchpad({required this.client, required this.sensitivity, super.key});
 
-  final RemoteLinkLanClient client;
+  final RemoteLinkInputClient client;
   final double sensitivity;
 
   @override
@@ -546,12 +949,22 @@ class _TouchpadState extends State<Touchpad> {
   DateTime? _downAt;
   Offset? _downPosition;
   bool _tapCandidate = false;
+  int _samplesSinceFlush = 0;
+  final Stopwatch _frameClock = Stopwatch();
+  int _lastFrameMicros = 0;
   double _moveX = 0, _moveY = 0, _wheelX = 0, _wheelY = 0;
 
   @override
   void initState() {
     super.initState();
-    _frame = Timer.periodic(const Duration(milliseconds: 16), (_) => _flush());
+    _frameClock.start();
+    _frame = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final elapsed = _frameClock.elapsedMicroseconds;
+      final intervalMs = (elapsed - _lastFrameMicros) / 1000;
+      _lastFrameMicros = elapsed;
+      widget.client.recordFrameDelay(intervalMs > 16 ? intervalMs - 16 : 0);
+      _flush();
+    });
   }
 
   @override
@@ -562,13 +975,26 @@ class _TouchpadState extends State<Touchpad> {
 
   void _flush() {
     if (!widget.client.connected) {
+      if (_moveX != 0 || _moveY != 0) {
+        widget.client.recordPointerFrame(
+          coalesced: (_samplesSinceFlush - 1).clamp(0, 1 << 30).toInt(),
+          sent: false,
+        );
+      }
       _moveX = _moveY = _wheelX = _wheelY = 0;
+      _samplesSinceFlush = 0;
       return;
     }
     final dx = _moveX.truncate().clamp(-512, 512);
     final dy = _moveY.truncate().clamp(-512, 512);
     if (dx != 0 || dy != 0) {
-      if (widget.client.send('move', {'dx': dx, 'dy': dy})) {
+      final sent = widget.client.send('move', {'dx': dx, 'dy': dy});
+      widget.client.recordPointerFrame(
+        coalesced: (_samplesSinceFlush - 1).clamp(0, 1 << 30).toInt(),
+        sent: sent,
+      );
+      _samplesSinceFlush = 0;
+      if (sent) {
         _moveX -= dx;
         _moveY -= dy;
       } else {
@@ -612,6 +1038,8 @@ class _TouchpadState extends State<Touchpad> {
       _wheelX -= delta.dx / 2;
       _wheelY += delta.dy / 2;
     } else if (!_tapCandidate) {
+      widget.client.recordPointerSample();
+      _samplesSinceFlush++;
       _moveX += delta.dx * widget.sensitivity;
       _moveY += delta.dy * widget.sensitivity;
     }

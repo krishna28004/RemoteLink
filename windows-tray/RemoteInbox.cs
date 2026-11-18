@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using RemoteLink.Companion;
 
 namespace RemoteLink.Tray;
 
@@ -41,8 +42,10 @@ internal sealed class RemoteInbox : IDisposable
             {
                 using var identity = PilotIdentity.Load(folder, out _);
                 string credential = await AuthenticateAsync(identity);
+                await SyncTrustedPhonesAsync(identity, credential);
                 DateTimeOffset renewed = DateTimeOffset.UtcNow;
                 DateTimeOffset nextPresence = DateTimeOffset.MinValue;
+                DateTimeOffset nextPhoneSync = DateTimeOffset.UtcNow.AddSeconds(10);
                 while (!stopped.IsCancellationRequested)
                 {
                     if (DateTimeOffset.UtcNow - renewed >= TimeSpan.FromHours(10))
@@ -55,6 +58,11 @@ internal sealed class RemoteInbox : IDisposable
                         await RequestAsync(HttpMethod.Put, "/v1/devices/pc/presence", credential, new { online = true });
                         nextPresence = DateTimeOffset.UtcNow.AddSeconds(10);
                         report("Remote access: online");
+                    }
+                    if (DateTimeOffset.UtcNow >= nextPhoneSync)
+                    {
+                        await SyncTrustedPhonesAsync(identity, credential);
+                        nextPhoneSync = DateTimeOffset.UtcNow.AddSeconds(10);
                     }
                     var pending = await RequestAsync<RemoteConnectRequest[]>(HttpMethod.Get,
                         "/v1/connections/" + identity.DeviceId + "/pending", credential) ?? [];
@@ -93,15 +101,58 @@ internal sealed class RemoteInbox : IDisposable
         return session.Credential;
     }
 
+    private async Task SyncTrustedPhonesAsync(PilotIdentity identity, string credential)
+    {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RemoteLink");
+        string pilotFolder = Path.Combine(root, "remote-pilot");
+        var approved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string storePath in new[] { Path.Combine(root, "trusted-devices.dat"),
+                     Path.Combine(pilotFolder, "phones.dpapi") })
+        {
+            var store = new DeviceStore(storePath);
+            foreach (TrustedDevice device in store.List())
+                approved[device.Id] = device.PublicKey;
+        }
+
+        foreach (var phone in approved)
+            await RequestAsync(HttpMethod.Post, "/v1/devices/phone", credential,
+                new { pcId = identity.DeviceId, deviceId = phone.Key, publicKey = phone.Value });
+
+        // This cache contains public device IDs only. It lets the companion remove
+        // stale server authorization after a phone is revoked from either tray list.
+        string cachePath = Path.Combine(pilotFolder, "synced-phone-ids.json");
+        HashSet<string> previous = [];
+        if (File.Exists(cachePath))
+        {
+            try
+            {
+                previous = JsonSerializer.Deserialize<HashSet<string>>(File.ReadAllText(cachePath)) ?? [];
+            }
+            catch (JsonException) { }
+        }
+        foreach (string removed in previous.Except(approved.Keys, StringComparer.OrdinalIgnoreCase))
+        {
+            try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + removed, credential); }
+            catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
+        }
+        Directory.CreateDirectory(pilotFolder);
+        string temp = cachePath + ".tmp";
+        await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(approved.Keys));
+        File.Move(temp, cachePath, true);
+    }
+
     public async Task RevokeAsync(string phoneId)
     {
         if (phoneId.Length != 32 || !phoneId.All(Uri.IsHexDigit))
             throw new ArgumentException("Invalid phone identity.", nameof(phoneId));
         string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "RemoteLink", "remote-pilot");
+        _ = new DeviceStore(Path.Combine(folder, "phones.dpapi")).Revoke(phoneId);
         using var identity = PilotIdentity.Load(folder, out _);
         string credential = await AuthenticateAsync(identity);
-        await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + phoneId, credential);
+        try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + phoneId, credential); }
+        catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
     }
 
     private async Task<T?> RequestAsync<T>(HttpMethod method, string path, string? credential, object? body = null)

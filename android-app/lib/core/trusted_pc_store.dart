@@ -9,6 +9,10 @@ class TrustedPc {
     required this.origin,
     required this.certificatePem,
     required this.privateScalarHex,
+    this.remoteOrigin,
+    this.remotePcId,
+    this.remotePcKey,
+    this.phonePublicKey,
   });
 
   final String id;
@@ -16,6 +20,10 @@ class TrustedPc {
   final String origin;
   final String? certificatePem;
   final String privateScalarHex;
+  final String? remoteOrigin;
+  final String? remotePcId;
+  final String? remotePcKey;
+  final String? phonePublicKey;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -23,6 +31,10 @@ class TrustedPc {
     'origin': origin,
     'certificatePem': certificatePem,
     'privateScalarHex': privateScalarHex,
+    'remoteOrigin': remoteOrigin,
+    'remotePcId': remotePcId,
+    'remotePcKey': remotePcKey,
+    'phonePublicKey': phonePublicKey,
   };
 
   factory TrustedPc.fromJson(Map<String, dynamic> json) => TrustedPc(
@@ -31,6 +43,10 @@ class TrustedPc {
     origin: json['origin'] as String,
     certificatePem: json['certificatePem'] as String?,
     privateScalarHex: json['privateScalarHex'] as String,
+    remoteOrigin: json['remoteOrigin'] as String?,
+    remotePcId: json['remotePcId'] as String?,
+    remotePcKey: json['remotePcKey'] as String?,
+    phonePublicKey: json['phonePublicKey'] as String?,
   );
 }
 

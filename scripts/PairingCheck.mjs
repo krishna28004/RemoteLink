@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import http from "node:http";
+import http2 from "node:http2";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url";
 const dotnet = process.argv[2] ?? "dotnet";
 const port = Number(process.argv[3] ?? 5088);
 const checkWeb = process.argv.includes("--web");
+const checkHttp2 = process.argv.includes("--http2");
 const origin = process.env.REMOTELINK_TEST_ORIGIN ?? "http://127.0.0.1:" + port;
 const secure = origin.startsWith("https:");
 const transport = secure ? https : http;
@@ -71,6 +73,71 @@ function upgrade(cookie, source = origin, ticket) {
   });
 }
 
+function http2ConnectWithoutSession() {
+  return new Promise((resolve, reject) => {
+    const client = http2.connect(origin);
+    const timeout = setTimeout(() => finish(new Error("HTTP/2 WebSocket check timed out")), 3000);
+    let finished = false;
+    function finish(error, status) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      client.close();
+      if (error) reject(error);
+      else resolve(status);
+    }
+    client.once("error", finish);
+    client.once("remoteSettings", (settings) => {
+      if (!settings.enableConnectProtocol)
+        return finish(new Error("Server did not advertise HTTP/2 extended CONNECT"));
+      const stream = client.request({
+        ":method": "CONNECT", ":protocol": "websocket", ":path": "/ws/v1/control",
+        ":authority": new URL(origin).host, origin, "sec-websocket-version": "13",
+      });
+      stream.once("error", finish);
+      stream.once("response", (headers) => {
+        stream.resume();
+        stream.once("end", () => finish(null, headers[":status"]));
+      });
+      stream.end();
+    });
+  });
+}
+
+function http2Upgrade(cookie, ticket) {
+  return new Promise((resolve, reject) => {
+    const client = http2.connect(origin);
+    const timeout = setTimeout(() => fail(new Error("Authenticated HTTP/2 WebSocket timed out")), 3000);
+    let completed = false;
+    function fail(error) {
+      if (completed) return;
+      completed = true;
+      clearTimeout(timeout);
+      client.destroy();
+      reject(error);
+    }
+    client.once("error", fail);
+    client.once("remoteSettings", (settings) => {
+      if (!settings.enableConnectProtocol)
+        return fail(new Error("Server did not advertise HTTP/2 extended CONNECT"));
+      const stream = client.request({
+        ":method": "CONNECT", ":protocol": "websocket", ":path": "/ws/v1/control",
+        ":authority": new URL(origin).host, origin, cookie,
+        "sec-websocket-version": "13",
+        "sec-websocket-protocol": "remotelink.v1, ticket." + ticket,
+      });
+      const chunks = [];
+      stream.on("data", chunk => chunks.push(chunk));
+      stream.once("error", fail);
+      stream.once("response", (headers) => {
+        completed = true;
+        clearTimeout(timeout);
+        resolve({ code: headers[":status"], stream, client, head: () => Buffer.concat(chunks) });
+      });
+    });
+  });
+}
+
 function expectFrame(socket, initial, pattern, sendPing = false) {
   return new Promise((resolve, reject) => {
     let data = Buffer.from(initial);
@@ -105,6 +172,10 @@ let socket;
 try {
   await waitFor(/Commands: pair/);
   assert.equal((await request("/health")).status, 200);
+  if (checkHttp2) {
+    assert.ok(secure, "HTTP/2 WebSocket check requires HTTPS");
+    assert.equal(await http2ConnectWithoutSession(), 401);
+  }
   if (!secure) {
     assert.equal((await post("/api/v1/device/session", { body: { id: "a" } })).status, 403);
     assert.equal((await post("/api/v1/device/register", { body: { name: "Phone" } })).status, 403);
@@ -146,21 +217,26 @@ try {
     ({ id: deviceId } = await registration.json());
   }
   assert.equal((await upgrade(session, "https://other.example")).code, 403);
+  assert.equal((await upgrade(session)).code, 401);
   const ticketResponse = await post("/api/v1/control-ticket", { token: browserSession });
   assert.equal(ticketResponse.status, 200);
   const { ticket } = await ticketResponse.json();
-  const connection = await upgrade(undefined, origin, ticket);
+  assert.equal((await upgrade(undefined, origin, ticket)).code, 401);
+  assert.equal((await upgrade(session, origin, "0".repeat(48))).code, 401);
+  const connection = await upgrade(session, origin, ticket);
   socket = connection.socket;
   assert.equal(connection.code, 101);
   await expectFrame(socket, connection.head, /"type":"ready"/);
   await expectFrame(socket, [], /"type":"pong"/, true);
-  assert.equal((await upgrade(session)).code, 409);
+  const duplicateTicket = (await (await post("/api/v1/control-ticket", { token: browserSession })).json()).ticket;
+  assert.equal((await upgrade(session, origin, duplicateTicket)).code, 409);
   socket.destroy();
   socket = undefined;
   assert.equal((await upgrade(undefined, origin, ticket)).code, 401);
   let resumed;
   for (let attempt = 0; attempt < 25; attempt++) {
-    resumed = await upgrade(session);
+    const freshTicket = (await (await post("/api/v1/control-ticket", { token: browserSession })).json()).ticket;
+    resumed = await upgrade(session, origin, freshTicket);
     if (resumed.code === 101) break;
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
@@ -185,15 +261,28 @@ try {
       { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64");
     const login = await post("/api/v1/device/session", { body: { id: deviceId, nonce, signature } });
     assert.equal(login.status, 200);
+    const restoredCookie = cookieFrom(login, "remotelink_session");
     assert.equal((await post("/api/v1/device/session", { body: { id: deviceId, nonce, signature } })).status, 401);
     const { session: restored } = await login.json();
     assert.equal((await request("/api/v1/session", { token: restored })).status, 204);
+    if (checkHttp2) {
+      const response = await post("/api/v1/control-ticket", { token: restored });
+      assert.equal(response.status, 200);
+      const { ticket: h2Ticket } = await response.json();
+      const h2 = await http2Upgrade(restoredCookie, h2Ticket);
+      assert.equal(h2.code, 200);
+      await expectFrame(h2.stream, h2.head(), /"type":"ready"/);
+      await expectFrame(h2.stream, [], /"type":"pong"/, true);
+      h2.stream.destroy();
+      h2.client.close();
+    }
     child.stdin.write("revoke-device " + deviceId + "\n");
     await waitFor(/Device revoked:/);
     assert.equal((await request("/api/v1/session", { token: restored })).status, 401);
     assert.equal((await post("/api/v1/device/challenge", { body: { id: deviceId } })).status, 401);
   }
   console.log("PASS: health, approval, one-use invitation, origin, WebSocket heartbeat, duplicate prevention, reconnect and revocation.");
+  if (checkHttp2) console.log("PASS: HTTP/2 extended CONNECT rejected an unauthenticated request and accepted an approved session with ready/pong frames.");
 } finally {
   socket?.destroy();
   child.kill();

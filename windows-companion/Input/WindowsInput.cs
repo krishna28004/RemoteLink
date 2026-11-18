@@ -92,7 +92,7 @@ internal static class WindowsInput
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern uint SendInput(uint count, [In] NativeInput[] events, int inputSize);
 
-    private static bool IsDefaultInputDesktop()
+    internal static bool IsDefaultInputDesktop()
     {
         IntPtr desktop = OpenInputDesktop(0, false, 0x0001);
         if (desktop == IntPtr.Zero)

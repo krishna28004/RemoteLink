@@ -80,6 +80,8 @@ internal sealed class TrayContext : ApplicationContext
     private string? lastWebSocketFailure;
     private readonly bool tailscaleMode =
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RemoteLink__TailscaleHost"));
+    private readonly bool cloudflareQuickTunnelMode =
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RemoteLink__CloudflareHost"));
 
     public TrayContext()
     {
@@ -95,7 +97,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Pair Device", null, (_, _) => PairDevice());
         menu.Items.Add("Connection Details", null, (_, _) => ShowConnectionDetails());
         menu.Items.Add("Retry Connection", null, (_, _) => { restartAttempts = 0; nextRestartAt = null; StartHost(); });
-        if (!tailscaleMode)
+        if (!tailscaleMode && !cloudflareQuickTunnelMode)
             menu.Items.Add("Start LAN Preview", null, (_, _) => StartLanPreview());
         menu.Items.Add("Approved Devices", null, (_, _) => { approvedDevices.Clear(); Send("devices"); });
         menu.Items.Add("Remote Approved Devices", null, (_, _) => ShowRemoteDevices());
@@ -128,7 +130,8 @@ internal sealed class TrayContext : ApplicationContext
             while (remoteRequests.TryDequeue(out var request))
             {
                 remoteForm?.Close();
-                remoteForm = new RemotePilotForm(request.Id, request.PhoneId);
+                remoteForm = new RemotePilotForm(request.Id, request.PhoneId,
+                    id => Send("revoke-device " + id));
                 remoteForm.FormClosed += (_, _) => remoteForm = null;
                 remoteForm.Show();
             }
@@ -176,7 +179,7 @@ internal sealed class TrayContext : ApplicationContext
             "windows-companion", "bin", "Debug", "net10.0", "RemoteLink.Companion.dll"));
         string assembly = File.Exists(packaged) ? packaged : developer;
         if (!File.Exists(assembly)) { FailStartup("Companion files missing", "Rebuild the RemoteLink tray package."); return; }
-        string address = tailscaleMode ? "127.0.0.1" : PrivateAddress() ?? "127.0.0.1";
+        string address = tailscaleMode || cloudflareQuickTunnelMode ? "127.0.0.1" : PrivateAddress() ?? "127.0.0.1";
         string certificate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "Documents", "RemoteLink-LAN-Test", "remotelink-test-server.pfx");
         bool useCertificate = !forceLanPreview && File.Exists(certificate) && address != "127.0.0.1";
@@ -257,7 +260,7 @@ internal sealed class TrayContext : ApplicationContext
             if (line.StartsWith("Controller: ", StringComparison.Ordinal))
             {
                 url = line[12..];
-                SetStatus(tailscaleMode ? "Tailscale ready" :
+                SetStatus(cloudflareQuickTunnelMode ? "Cloudflare tunnel ready" : tailscaleMode ? "Tailscale ready" :
                     url.Contains("127.0.0.1", StringComparison.Ordinal) ? "Local only" :
                     url.StartsWith("https:", StringComparison.Ordinal) ? "Secure LAN ready" : "LAN preview ready");
             }
@@ -318,6 +321,12 @@ internal sealed class TrayContext : ApplicationContext
             else if (line == "Access revoked.") SetStatus("Disconnected");
             else if (line == "Control paused.") { pairingPaused = true; SetStatus("Paused"); }
             else if (line == "Control resumed.") { pairingPaused = false; SetStatus("Ready to reconnect"); }
+            else if (line.StartsWith("Power command: ", StringComparison.Ordinal))
+            {
+                lastControlEvent = line;
+                SetStatus(line.Contains("did not accept", StringComparison.Ordinal)
+                    ? "Sleep request failed" : "Sleep requested");
+            }
             else if (line == "Network changed") RefreshNetwork();
             else if (Regex.Match(line, @"^Device: ([a-f0-9]{32}) (.+) \| last seen (.+)$") is { Success: true } device)
                 approvedDevices.Add((device.Groups[1].Value, $"{device.Groups[2].Value} — {device.Groups[3].Value}"));
@@ -347,9 +356,32 @@ internal sealed class TrayContext : ApplicationContext
 
     private void ShowLink(string link)
     {
+        string pairingLink = link;
+        string? remoteOrigin = RemoteSettings.Origin();
+        if (Uri.TryCreate(remoteOrigin, UriKind.Absolute, out var remoteEndpoint) &&
+            remoteEndpoint.Scheme == "https" && remoteEndpoint.AbsolutePath == "/" &&
+            string.IsNullOrEmpty(remoteEndpoint.Query) && string.IsNullOrEmpty(remoteEndpoint.Fragment))
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RemoteLink", "remote-pilot");
+            try
+            {
+                using var identity = PilotIdentity.Load(folder, out _);
+                var builder = new UriBuilder(link);
+                string fragment = builder.Fragment.TrimStart('#');
+                string remoteFields = "remote=" + Uri.EscapeDataString(remoteEndpoint.GetLeftPart(UriPartial.Authority)) +
+                    "&pcid=" + identity.DeviceId + "&pc=" + Uri.EscapeDataString(identity.PublicKey);
+                builder.Fragment = string.IsNullOrEmpty(fragment) ? remoteFields : fragment + "&" + remoteFields;
+                pairingLink = builder.Uri.ToString();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                ShowNotice("Remote identity is not ready; this QR will pair for local control only. " + error.Message);
+            }
+        }
         pairingDialog?.Close();
         using var generator = new QRCodeGenerator();
-        using var qrData = generator.CreateQrCode(link, QRCodeGenerator.ECCLevel.M);
+        using var qrData = generator.CreateQrCode(pairingLink, QRCodeGenerator.ECCLevel.M);
         using var qr = new QRCode(qrData);
         var qrImage = qr.GetGraphic(4);
         var dialog = new Form { Text = "Pair Device", Width = 640, Height = 655,
@@ -365,9 +397,9 @@ internal sealed class TrayContext : ApplicationContext
                 ? "Temporary HTTP preview: use only on trusted private Wi-Fi."
                 : "Compare the approval code on your phone and PC.",
             Left = 16, Top = 456, Width = 590 });
-        dialog.Controls.Add(new TextBox { Text = link, ReadOnly = true, Left = 16, Top = 484, Width = 590 });
+        dialog.Controls.Add(new TextBox { Text = pairingLink, ReadOnly = true, Left = 16, Top = 484, Width = 590 });
         var copy = new Button { Text = "Copy link", Left = 16, Top = 520, Width = 100 };
-        copy.Click += (_, _) => Clipboard.SetText(link);
+        copy.Click += (_, _) => Clipboard.SetText(pairingLink);
         dialog.Controls.Add(copy);
         pairingDialog = dialog;
         dialog.FormClosed += (_, _) =>
@@ -387,12 +419,19 @@ internal sealed class TrayContext : ApplicationContext
         var list = new ListBox { Left = 16, Top = 16, Width = 440, Height = 170 };
         foreach (var device in approvedDevices) list.Items.Add(device.Label);
         var revoke = new Button { Text = "Revoke Device", Left = 16, Top = 198, Width = 125 };
-        revoke.Click += (_, _) =>
+        revoke.Click += async (_, _) =>
         {
             int selected = list.SelectedIndex;
             if (selected < 0) return;
             if (MessageBox.Show("Remove this phone's access?", "RemoteLink", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             Send("revoke-device " + approvedDevices[selected].Id);
+            if (remoteInbox is not null)
+            {
+                try { await remoteInbox.RevokeAsync(approvedDevices[selected].Id); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    CryptographicException or HttpRequestException or TaskCanceledException)
+                { ShowNotice("Local access was revoked. Remote access sync needs a retry: " + error.Message); }
+            }
             approvedDevices.RemoveAt(selected);
             list.Items.RemoveAt(selected);
         };
@@ -424,6 +463,7 @@ internal sealed class TrayContext : ApplicationContext
             remoteForm?.Close();
             try
             {
+                Send("revoke-device " + id);
                 if (!store.Revoke(id)) return;
                 list.Items.RemoveAt(selected);
                 devices.RemoveAt(selected);
@@ -478,7 +518,7 @@ internal sealed class TrayContext : ApplicationContext
             ShowNotice("Remote access needs the RemoteLink HTTPS service address. It is not configured on this development build.");
             return;
         }
-        remoteForm = new RemotePilotForm();
+        remoteForm = new RemotePilotForm(revokeLocalPhone: id => Send("revoke-device " + id));
         remoteForm.FormClosed += (_, _) => remoteForm = null;
         remoteForm.Show();
     }
@@ -506,7 +546,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void StartLanPreview()
     {
-        if (startingHost || tailscaleMode) return;
+        if (startingHost || tailscaleMode || cloudflareQuickTunnelMode) return;
         if (host is { HasExited: false } && url is not null &&
             Uri.TryCreate(url, UriKind.Absolute, out var controller) &&
             controller.Scheme == Uri.UriSchemeHttp && !controller.IsLoopback)
@@ -587,7 +627,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void RefreshNetwork()
     {
-        if (startingHost || tailscaleMode) return;
+        if (startingHost || tailscaleMode || cloudflareQuickTunnelMode) return;
         string address = PrivateAddress() ?? "127.0.0.1";
         if (address == activeAddress) return;
         try

@@ -1,4 +1,4 @@
-const CACHE = "remotelink-lan-shell-v3";
+const CACHE = "remotelink-lan-shell-v6";
 const FILES = new Set(["/", "/index.html", "/controller.js", "/controller.css",
   "/app.webmanifest", "/icon-192.png", "/icon-512.png"]);
 

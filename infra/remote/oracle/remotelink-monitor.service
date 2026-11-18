@@ -1,6 +1,0 @@
-[Unit]
-Description=Record RemoteLink resource and bandwidth snapshot
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash /opt/remotelink/oracle/monitor.sh

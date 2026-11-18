@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Implemented the confirmed Sleep PC action on the authenticated local WebSocket and HTTPS fallback. Sleep is bound to the active approved lease, uses replay-protected request IDs, checks the interactive Windows desktop, returns acceptance before disconnecting, and calls only the fixed Windows sleep API. Physical sleep/resume behavior still needs user verification; Wake and screen streaming remain unavailable.
+- Added a temporary Cloudflare Quick Tunnel mode for the normal Windows tray. The companion remains loopback-bound, validates the configured temporary Cloudflare host and proxy headers, and keeps its existing pairing, one-use control ticket, and input authorization checks.
+- Added a no-card cross-network pilot launcher and setup guide. The tunnel URL is temporary, and each new URL requires a fresh pairing QR.
+- Added a connected-screen UI concept for desktop preview, touchpad, compact controls, and corner PC power menu.
+- Added an honest “no live stream” state for the desktop preview and left Wake-on-LAN disabled until a supported route is configured. Sleep is enabled only on the authenticated local controller and still needs physical verification.
+- Built an arm64 release-optimized validation APK at `android-app/build/app/outputs/flutter-apk/app-release.apk` (67.4 MB). It is currently debug-key signed and is not a publishable release. The debug APK is 211.7 MiB.
+- Added the staged security and implementation plan for sleep, wake, Windows sign-in boundaries, and WebRTC desktop sharing.
+
+- Continued remote-access integration groundwork: pairing QRs can carry the configured HTTPS signaling origin and the Windows PC's public identity; the Flutter app validates and securely remembers this metadata. The Windows presence agent mirrors locally approved phone keys into the remote registry and removes them on tray revocation. This does not yet establish Flutter WebRTC sessions or enable mobile-data control.
+- Recorded the user's physical LAN observation that pointer movement did not visibly stutter during the diagnostic capture. No pointer tuning change was made based on the elevated RTT tail alone.
+
+- Added a Flutter native WebRTC remote session client that reuses the existing device challenge, online-PC request mailbox, room signaling, ICE credentials, peer fingerprint proof, and reliable/motion DataChannels. Saved-device connection now selects that route when the pairing QR contains remote identity metadata and falls back to LAN on service/network unavailability. Remote Android-to-Windows operation remains unverified pending Windows build and a reachable signaling/TURN service.
+
+- Added Flutter pointer diagnostics for generated samples, submitted frames, relative-delta coalescing, dropped submissions, bounded heartbeat RTT, and 16 ms timer schedule delay. The diagnostics panel refreshes independently of the touchpad.
+- Added backward-compatible Windows heartbeat telemetry for accepted input counts and the latest input-application duration. The change still needs a .NET SDK build and physical verification.
+- Built Android ARM64 test package version `0.2.1+3` (24.1 MiB) for an in-place diagnostic update. It uses the local debug signing certificate and is not a public release package.
+- No pointer sensitivity, transport frequency, or input protocol behavior was changed; a physical 60-second measurement is required before performance tuning.
+
 - The native Flutter Android app now remembers approved PCs using encrypted Android secure storage, registers a persistent P-256 identity, signs fresh single-use login challenges, and reconnects from a saved-PC list without another QR. The new key/signature format was verified directly with .NET ECDSA. The current app reconnects to the saved LAN HTTPS address; public presence/routing remains incomplete.
 - Increased the Windows Pair Device QR display to a 400-pixel zoomed image so the certificate-bearing pairing QR is not clipped on screen.
 - Added all special keys already accepted by the Windows input validator to the Android keyboard, and removed the Flutter debug ribbon from the app screen.
@@ -19,7 +37,7 @@
 - Added phone-to-tray diagnostics that distinguish an HTTPS page failure from a WebSocket failure before the control endpoint.
 - The tray now warns when an older RemoteLink instance already owns the single-instance lock, showing its running package path. Connection Details now shows the active package, controller address, status, and latest control event instead of generic advice alone.
 - Added an installable Android home-screen shell to the local HTTPS controller. The existing P-256 phone identity can reconnect after reopening the app; a visible message now warns if the phone could not be saved.
-- Prepared a zero-cost Oracle Always Free pilot with DuckDNS, Let's Encrypt, self-hosted coturn, environment-file secrets, and bandwidth/resource monitoring. Nothing is deployed.
+- Removed the unused Oracle/DuckDNS deployment setup at the user's request. The temporary Cloudflare Quick Tunnel is the current no-card cross-network pilot path; nothing is deployed automatically.
 - The normal Windows tray now keeps authenticated outbound PC presence and receives saved-phone connection requests. It opens a fresh WebRTC receiver room and checks the requesting phone's saved identity before input is enabled.
 - Added a Remote Approved Devices tray action that stops an active remote session, removes the local trusted phone, and revokes its server registration when the service is reachable.
 - Added a tray setting for the HTTPS RemoteLink service address so a developer build no longer requires an environment variable for normal startup.

@@ -2,7 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 class PairingLink {
-  PairingLink._(this.origin, this.invitation, this.trustedCertificatePem);
+  PairingLink._(
+    this.origin,
+    this.invitation,
+    this.trustedCertificatePem, {
+    this.remoteOrigin,
+    this.remotePcId,
+    this.remotePcKey,
+  });
 
   factory PairingLink.trusted({
     required Uri origin,
@@ -12,6 +19,9 @@ class PairingLink {
   final Uri origin;
   final String invitation;
   final List<int>? trustedCertificatePem;
+  final String? remoteOrigin;
+  final String? remotePcId;
+  final String? remotePcKey;
 
   static final RegExp _invitationPattern = RegExp(r'^pair=([0-9a-fA-F]{48})$');
 
@@ -38,7 +48,9 @@ class PairingLink {
         'The PC pairing QR is malformed. Show a fresh QR.',
       );
     }
-    if (fragment.keys.any((key) => key != 'pair' && key != 'ca')) {
+    if (fragment.keys.any(
+      (key) => !const {'pair', 'ca', 'remote', 'pcid', 'pc'}.contains(key),
+    )) {
       throw const FormatException(
         'The PC pairing QR contains unsupported data.',
       );
@@ -84,10 +96,38 @@ class PairingLink {
       );
     }
 
+    final remote = fragment['remote'];
+    final pcId = fragment['pcid'];
+    final pcKey = fragment['pc'];
+    if ((remote == null) != (pcId == null) ||
+        (remote == null) != (pcKey == null)) {
+      throw const FormatException(
+        'Remote PC information in this QR is incomplete.',
+      );
+    }
+    if (remote != null) {
+      final remoteUri = Uri.tryParse(remote);
+      if (remoteUri == null ||
+          remoteUri.scheme != 'https' ||
+          remoteUri.host.isEmpty ||
+          (remoteUri.path.isNotEmpty && remoteUri.path != '/') ||
+          remoteUri.hasQuery ||
+          remoteUri.hasFragment ||
+          remoteUri.userInfo.isNotEmpty ||
+          !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(pcId!) ||
+          pcKey!.length > 512) {
+        throw const FormatException(
+          'Remote PC information in this QR is invalid.',
+        );
+      }
+    }
     return PairingLink._(
       Uri.parse(uri.origin),
       match.group(1)!,
       certificatePem,
+      remoteOrigin: remote,
+      remotePcId: pcId,
+      remotePcKey: pcKey,
     );
   }
 

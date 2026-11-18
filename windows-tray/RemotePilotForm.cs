@@ -53,12 +53,15 @@ internal sealed class RemotePilotForm : Form
     private string? phoneKey;
     private string? phoneDeviceId;
     private string? trustedPhoneId;
+    private readonly Action<string>? revokeLocalPhone;
     private bool terminated;
 
-    public RemotePilotForm(string? connectionId = null, string? phoneId = null)
+    public RemotePilotForm(string? connectionId = null, string? phoneId = null,
+        Action<string>? revokeLocalPhone = null)
     {
         requestedConnectionId = connectionId;
         requestedPhoneId = phoneId;
+        this.revokeLocalPhone = revokeLocalPhone;
         Text = "RemoteLink remote pilot";
         StartPosition = FormStartPosition.CenterScreen;
         Width = 600;
@@ -81,6 +84,7 @@ internal sealed class RemotePilotForm : Form
             {
                 if (trustedPhoneId is not null)
                 {
+                    revokeLocalPhone?.Invoke(trustedPhoneId);
                     devices?.Revoke(trustedPhoneId);
                     await Call<object>(HttpMethod.Delete, remoteOrigin + "/v1/devices/phone/" + trustedPhoneId, pcCredential);
                 }
@@ -414,6 +418,13 @@ internal sealed class RemotePilotForm : Form
             phoneKey = proof.PublicKey;
             phoneDeviceId = proof.DeviceId;
             trustedPhoneId = devices!.List().FirstOrDefault(device => device.Id == phoneDeviceId && device.PublicKey == phoneKey)?.Id;
+            if (trustedPhoneId is null)
+            {
+                string localStorePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "RemoteLink", "trusted-devices.dat");
+                trustedPhoneId = new DeviceStore(localStorePath).List()
+                    .FirstOrDefault(device => device.Id == phoneDeviceId && device.PublicKey == phoneKey)?.Id;
+            }
             if (requestedConnectionId is not null && (phoneDeviceId != requestedPhoneId || trustedPhoneId is null))
             {
                 Stop("The connecting phone is not the approved device that requested this session.");

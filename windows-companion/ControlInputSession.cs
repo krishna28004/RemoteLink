@@ -7,13 +7,26 @@ internal enum InputResult { Accepted, Pong, InputUnavailable, Invalid, RateLimit
 
 // The transport owns the approved lease and passes a callback that checks it before sending input.
 // Calls from multiple ingress channels share the same rate limits.
-internal sealed class ControlInputSession(Func<InputCommand, bool> apply)
+internal sealed class ControlInputSession(
+    Func<InputCommand, bool> apply,
+    Func<string, bool>? applySleep = null)
 {
     private readonly Lock gate = new();
     private readonly Stopwatch window = Stopwatch.StartNew();
     private int messages;
     private int discrete;
     private bool unavailableReported;
+    private long acceptedEvents;
+    private long acceptedMoves;
+    private double lastApplyMilliseconds;
+
+    public (long Events, long Moves, double ApplyMilliseconds) Diagnostics
+    {
+        get
+        {
+            lock (gate) return (acceptedEvents, acceptedMoves, lastApplyMilliseconds);
+        }
+    }
 
     public InputResult Receive(ReadOnlyMemory<byte> message, bool motionOnly = false)
     {
@@ -32,11 +45,19 @@ internal sealed class ControlInputSession(Func<InputCommand, bool> apply)
             if (command.Kind is not InputKind.Move and not InputKind.Scroll && ++discrete > 30)
                 return InputResult.RateLimited;
 
-            if (apply(command))
+            var started = Stopwatch.GetTimestamp();
+            var accepted = command.Kind == InputKind.Sleep
+                ? applySleep?.Invoke(command.RequestId) ?? false
+                : apply(command);
+            lastApplyMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (accepted)
             {
+                acceptedEvents++;
+                if (command.Kind == InputKind.Move) acceptedMoves++;
                 unavailableReported = false;
                 return InputResult.Accepted;
             }
+            if (command.Kind == InputKind.Sleep) return InputResult.InputUnavailable;
             if (unavailableReported) return InputResult.Accepted;
             unavailableReported = true;
             return InputResult.InputUnavailable;

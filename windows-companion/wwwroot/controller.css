@@ -40,3 +40,6 @@ input[type=text] { flex: 2 1 10rem; min-width: 0; }
 input[type=range] { max-width: 8rem; accent-color: var(--accent); }
 #disconnect { margin-inline-start: auto; }
 #connect { margin-top: .75rem; }
+details { margin-top: 1rem; font-size: .875rem; }
+details summary { cursor: pointer; }
+#diagnostics { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.4; }

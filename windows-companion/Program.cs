@@ -28,16 +28,23 @@ if (!IPAddress.TryParse(settings["Address"] ?? "127.0.0.1", out var address) ||
 bool local = IPAddress.IsLoopback(address);
 string? tailscaleHost = settings["TailscaleHost"];
 bool tailscale = !string.IsNullOrWhiteSpace(tailscaleHost);
+string? cloudflareHost = settings["CloudflareHost"];
+bool cloudflareQuickTunnel = !string.IsNullOrWhiteSpace(cloudflareHost);
+if (tailscale && cloudflareQuickTunnel)
+    throw new InvalidOperationException("Choose only one external tunnel mode.");
 if (tailscale && (!IPAddress.Loopback.Equals(address) ||
     Uri.CheckHostName(tailscaleHost) != UriHostNameType.Dns ||
     !tailscaleHost!.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)))
     throw new InvalidOperationException("Tailscale Serve requires a loopback listener and the laptop's exact .ts.net hostname.");
+if (cloudflareQuickTunnel && (!local || Uri.CheckHostName(cloudflareHost) != UriHostNameType.Dns ||
+    !cloudflareHost!.EndsWith(".trycloudflare.com", StringComparison.OrdinalIgnoreCase)))
+    throw new InvalidOperationException("Cloudflare Quick Tunnel mode requires a loopback listener and the exact temporary .trycloudflare.com hostname.");
 int tailscalePort = settings.GetValue("TailscaleHttpsPort", 8443);
 if (tailscale && tailscalePort is < 1 or > 65535)
     throw new InvalidOperationException("Invalid Tailscale HTTPS port.");
 bool allowInsecureLan = settings.GetValue("AllowInsecureLan", false);
 bool localTls = !local && !allowInsecureLan;
-bool https = localTls || tailscale;
+bool https = localTls || tailscale || cloudflareQuickTunnel;
 string? certificate = settings["Certificate"];
 string? hostname = settings["Hostname"];
 if (!local && (!IsPrivateAddress(address) ||
@@ -72,7 +79,9 @@ if (localTls)
     }
 }
 
-var origin = tailscale
+var origin = cloudflareQuickTunnel
+    ? new UriBuilder("https", cloudflareHost!).Uri
+    : tailscale
     ? new UriBuilder("https", tailscaleHost!, tailscalePort).Uri
     : new UriBuilder(https ? "https" : "http", localTls ? hostname! : address.ToString(), port).Uri;
 string url = origin.GetLeftPart(UriPartial.Authority);
@@ -115,7 +124,13 @@ app.Use(async (context, next) =>
             (HttpMethods.IsConnect(context.Request.Method) ? "CONNECT" :
                 HttpMethods.IsGet(context.Request.Method) ? "GET" : "other method") +
             " reached the companion HTTP pipeline.");
-    if (!string.Equals(context.Request.Host.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
+    bool trustedCloudflareRequest = !cloudflareQuickTunnel ||
+        IPAddress.IsLoopback(context.Connection.RemoteIpAddress ?? IPAddress.None) &&
+        string.Equals(context.Request.Headers["X-Forwarded-Proto"], "https", StringComparison.Ordinal) &&
+        !string.IsNullOrWhiteSpace(context.Request.Headers["CF-Ray"]) &&
+        !string.IsNullOrWhiteSpace(context.Request.Headers["CF-Connecting-IP"]);
+    if (!trustedCloudflareRequest ||
+        !string.Equals(context.Request.Host.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
         (context.Request.Host.Port ?? (https ? 443 : 80)) != origin.Port ||
         (tailscale && (!string.Equals(context.Request.Headers["X-Forwarded-Proto"], "https", StringComparison.Ordinal) ||
             context.Request.Headers.ContainsKey("Tailscale-Funnel-Request"))))
@@ -316,6 +331,8 @@ app.Lifetime.ApplicationStarted.Register(() =>
 {
     if (allowInsecureLan)
         Console.WriteLine("WARNING: temporary unencrypted LAN test mode. Use only on a trusted private Wi-Fi network.");
+    if (cloudflareQuickTunnel)
+        Console.WriteLine("WARNING: temporary public Cloudflare tunnel. Keep the pairing link private; the PC must stay awake and online.");
     Console.WriteLine($"Controller: {url}");
     if (pairing.Paused) Console.WriteLine("Control paused.");
     Console.WriteLine("Commands: pair, approve <code>, deny <code>, revoke, quit");

@@ -1,11 +1,12 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RemoteLink.Companion.Input;
 
-internal enum InputKind { Move, Click, Scroll, Text, Key }
+internal enum InputKind { Move, Click, Scroll, Text, Key, Sleep }
 
 internal readonly record struct InputCommand(
-    InputKind Kind, int X = 0, int Y = 0, string Value = "")
+    InputKind Kind, int X = 0, int Y = 0, string Value = "", string RequestId = "")
 {
     private static readonly HashSet<string> Keys = new(StringComparer.Ordinal)
     {
@@ -64,6 +65,10 @@ internal readonly record struct InputCommand(
                     return true;
                 case "key" when fields.Count == 3 && Keys.Contains(ReadString(fields, "key")):
                     command = new(InputKind.Key, Value: ReadString(fields, "key"));
+                    return true;
+                case "sleep" when fields.Count == 3 &&
+                    Regex.IsMatch(ReadString(fields, "requestId"), "^[A-Fa-f0-9]{32}$"):
+                    command = new(InputKind.Sleep, RequestId: ReadString(fields, "requestId").ToLowerInvariant());
                     return true;
                 default:
                     return false;

@@ -36,7 +36,9 @@ internal sealed class HttpsControlFallback : IDisposable
             if (current is null) return false;
             lease = current;
             credentialHash = Hash(credential!);
-            input = new ControlInputSession(command => pairing.Apply(current, () => send(command)));
+            input = new ControlInputSession(
+                command => pairing.Apply(current, () => send(command)),
+                requestId => pairing.ApplySleep(current, requestId, WindowsPower.TryScheduleSleep));
             lastActivity = DateTimeOffset.UtcNow;
             report("Phone connected over HTTPS fallback.");
             return true;
@@ -50,7 +52,10 @@ internal sealed class HttpsControlFallback : IDisposable
             Expire();
             if (lease is null || !Matches(credential) || !pairing.IsApproved(credential)) return null;
             lastActivity = DateTimeOffset.UtcNow;
-            return input!.Receive(message);
+            bool isSleep = InputCommand.TryParse(message, out var parsed) && parsed.Kind == InputKind.Sleep;
+            var result = input!.Receive(message);
+            if (isSleep && result == InputResult.Accepted) Close();
+            return result;
         }
     }
 
