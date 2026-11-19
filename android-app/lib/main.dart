@@ -707,19 +707,28 @@ class DesktopPreviewPanel extends StatelessWidget {
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: client.screenShareActive,
+                    builder: (context, sharing, _) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: sharing
+                            ? colors.primaryContainer
+                            : colors.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(20),
                       ),
-                      child: Text(
-                        'NOT CONNECTED',
-                        style: TextStyle(fontSize: 10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          sharing
+                              ? 'LIVE'
+                              : client.supportsScreenShare
+                              ? 'READY'
+                              : 'UNAVAILABLE',
+                          style: const TextStyle(fontSize: 10),
+                        ),
                       ),
                     ),
                   ),
