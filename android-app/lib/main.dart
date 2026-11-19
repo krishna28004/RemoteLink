@@ -2,15 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'core/device_identity.dart';
 import 'core/lan_client.dart';
 import 'core/pairing_link.dart';
 import 'core/remote_webrtc_client.dart';
 import 'core/trusted_pc_store.dart';
+import 'features/control/control_widgets.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,7 +44,8 @@ class RemoteLinkHome extends StatefulWidget {
   State<RemoteLinkHome> createState() => _RemoteLinkHomeState();
 }
 
-class _RemoteLinkHomeState extends State<RemoteLinkHome> {
+class _RemoteLinkHomeState extends State<RemoteLinkHome>
+    with WidgetsBindingObserver {
   final _linkInput = TextEditingController();
   final _textInput = TextEditingController();
   final _keyboardKey = GlobalKey();
@@ -56,22 +58,45 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   bool _busy = false;
   bool _manual = false;
   bool _loadingDevices = true;
+  bool _autoReconnectEnabled = true;
+  String? _selectedPcId;
+  Timer? _reconnectTimer;
+  int _reconnectAttempt = 0;
   double _sensitivity = 1;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_loadTrustedPcs());
   }
 
   Future<void> _loadTrustedPcs() async {
     try {
       final devices = await _trustedPcStore.load();
+      final savedSelection = await _trustedPcStore.lastSelectedId();
+      final selectedId = devices.any((device) => device.id == savedSelection)
+          ? savedSelection
+          : devices.length == 1
+          ? devices.single.id
+          : null;
+      if (selectedId != null && selectedId != savedSelection) {
+        await _trustedPcStore.select(selectedId);
+      }
       if (mounted) {
         setState(() {
           _trustedPcs = devices;
+          _selectedPcId = selectedId;
           _loadingDevices = false;
         });
+        final selected = devices.where((device) => device.id == selectedId);
+        if (selected.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _autoReconnectEnabled) {
+              unawaited(_connectTrusted(selected.first, automatic: true));
+            }
+          });
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -84,7 +109,24 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed ||
+        !_autoReconnectEnabled ||
+        _selectedPcId == null) {
+      return;
+    }
+    final selected = _trustedPcs.where((device) => device.id == _selectedPcId);
+    if (selected.isNotEmpty && !_busy &&
+        (!_connected || _client?.connected != true)) {
+      if (_connected && mounted) setState(() => _connected = false);
+      _scheduleReconnect(selected.first, immediate: true);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _reconnectTimer?.cancel();
     _linkInput.dispose();
     _textInput.dispose();
     _keyboardController.dispose();
@@ -112,10 +154,21 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
       _busy = true;
       _status = 'Connecting to ${link.origin.host}…';
     });
+    TrustedPc? pairedDevice;
     final client = RemoteLinkLanClient(
       link,
       onStatus: (message) {
-        if (mounted) setState(() => _status = message);
+        if (!mounted) return;
+        final disconnected = _looksDisconnected(message);
+        setState(() {
+          if (disconnected) _connected = false;
+          _status = disconnected && _autoReconnectEnabled
+              ? 'Connection interrupted · reconnecting automatically'
+              : message;
+        });
+        if (disconnected && pairedDevice != null) {
+          _scheduleReconnect(pairedDevice!);
+        }
       },
     );
     _client = client;
@@ -142,9 +195,16 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
           remotePcKey: link.remotePcKey,
           phonePublicKey: identity.publicKey,
         );
+        pairedDevice = record;
         final devices = [..._trustedPcs.where((d) => d.id != deviceId), record];
         await _trustedPcStore.save(devices);
-        if (mounted) setState(() => _trustedPcs = devices);
+        await _trustedPcStore.select(deviceId);
+        if (mounted) {
+          setState(() {
+            _trustedPcs = devices;
+            _selectedPcId = deviceId;
+          });
+        }
         remembered = true;
       } catch (error) {
         if (mounted) {
@@ -180,8 +240,21 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
     }
   }
 
-  Future<void> _connectTrusted(TrustedPc device) async {
+  Future<void> _connectTrusted(
+    TrustedPc device, {
+    bool automatic = false,
+  }) async {
     if (_busy || _connected) return;
+    _reconnectTimer?.cancel();
+    final previous = _client;
+    _client = null;
+    if (previous != null) await previous.close();
+    if (!automatic) {
+      _autoReconnectEnabled = true;
+      _reconnectAttempt = 0;
+      _selectedPcId = device.id;
+      unawaited(_trustedPcStore.select(device.id));
+    }
     final origin = Uri.tryParse(device.origin);
     if (origin == null || origin.scheme != 'https') {
       setState(
@@ -201,7 +274,15 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
           : utf8.encode(device.certificatePem!),
     );
     void onStatus(String message) {
-      if (mounted) setState(() => _status = message);
+      if (!mounted) return;
+      final disconnected = _looksDisconnected(message);
+      setState(() {
+        if (disconnected) _connected = false;
+        _status = disconnected && _autoReconnectEnabled
+            ? 'Connection interrupted · reconnecting automatically'
+            : message;
+      });
+      if (disconnected) _scheduleReconnect(device);
     }
 
     final RemoteLinkInputClient client =
@@ -238,8 +319,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
       if (mounted) {
         setState(() {
           _connected = true;
+          _selectedPcId = device.id;
           _status = 'Connected to ${device.name}.';
         });
+        _reconnectAttempt = 0;
+        unawaited(_trustedPcStore.select(device.id));
       }
     } catch (error) {
       await client.close();
@@ -253,6 +337,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
           _client = null;
           if (revoked) {
             _trustedPcs = _trustedPcs.where((d) => d.id != device.id).toList();
+            if (_selectedPcId == device.id) _selectedPcId = null;
           }
           _status = revoked
               ? 'This phone is no longer approved on ${device.name}. Approve it again from Windows.'
@@ -261,9 +346,52 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
               : 'Could not connect to ${device.name}: $error';
         });
       }
+      if (!revoked && !errorText.contains('423')) {
+        _scheduleReconnect(device);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  bool _looksDisconnected(String message) =>
+      message.contains('stopped responding') ||
+      message.contains('connection was interrupted') ||
+      message.contains('channel closed') ||
+      message.contains('signaling connection failed') ||
+      message.contains('Disconnected from PC') ||
+      message.contains('Control link timed out') ||
+      message.contains('Control link failed');
+
+  void _scheduleReconnect(TrustedPc device, {bool immediate = false}) {
+    if (!_autoReconnectEnabled ||
+        _selectedPcId != device.id ||
+        _trustedPcs.every((saved) => saved.id != device.id)) {
+      return;
+    }
+    if (_reconnectTimer?.isActive == true) return;
+    const delays = [2, 4, 8, 15, 30];
+    final seconds = immediate
+        ? 0
+        : delays[_reconnectAttempt.clamp(0, delays.length - 1).toInt()];
+    if (!immediate && _reconnectAttempt < delays.length - 1) {
+      _reconnectAttempt++;
+    }
+    if (mounted && seconds > 0) {
+      setState(() => _status = 'PC unavailable · retrying in ${seconds}s');
+    }
+    _reconnectTimer = Timer(Duration(seconds: seconds), () async {
+      _reconnectTimer = null;
+      if (!mounted || !_autoReconnectEnabled || _connected) return;
+      if (_busy) {
+        _scheduleReconnect(device);
+        return;
+      }
+      final old = _client;
+      _client = null;
+      if (old != null) await old.close();
+      await _connectTrusted(device, automatic: true);
+    });
   }
 
   Future<void> _connectLanFallback(
@@ -312,6 +440,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
     if (confirm != true) return;
     await _trustedPcStore.forget(device.id);
     if (mounted) {
+      if (_selectedPcId == device.id) {
+        _selectedPcId = null;
+        _autoReconnectEnabled = false;
+        _reconnectTimer?.cancel();
+      }
       setState(() {
         _trustedPcs = _trustedPcs.where((d) => d.id != device.id).toList();
         _status = 'Removed from this phone. Revoke phone access on Windows to block it there.';
@@ -320,6 +453,8 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
   }
 
   Future<void> _disconnect() async {
+    _autoReconnectEnabled = false;
+    _reconnectTimer?.cancel();
     final client = _client;
     _client = null;
     if (client != null) await client.close();
@@ -359,11 +494,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
 
   void _openPowerMenu() {
     final client = _client;
-    if (client == null) return;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (context) => _PowerMenu(
+      builder: (context) => PowerMenu(
         client: client,
         onSleepAccepted: () {
           if (!mounted) return;
@@ -394,7 +528,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
     appBar: AppBar(
       title: const Text('RemoteLink'),
       actions: [
-        if (_connected)
+        if (_selectedPcId != null)
           IconButton(
             tooltip: 'PC power controls',
             onPressed: _openPowerMenu,
@@ -408,8 +542,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(_status, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
+            ConnectionStatusBanner(
+              status: _status,
+              connected: _connected,
+              busy: _busy,
+            ),
+            const SizedBox(height: 12),
             if (!_connected) ...[
               Expanded(
                 child: SingleChildScrollView(
@@ -438,7 +576,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
                             child: ListTile(
                               leading: const Icon(Icons.computer),
                               title: Text(device.name),
-                              subtitle: Text(device.origin),
+                              subtitle: const Text('Saved securely on this phone'),
                               onTap: _busy
                                   ? null
                                   : () => unawaited(_connectTrusted(device)),
@@ -645,499 +783,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome> {
             ],
           ],
         ),
-      ),
-    ),
-  );
-}
-
-String _diagnosticsText(Map<String, Object?> values) {
-  String number(String key) => values[key]?.toString() ?? '—';
-  String milliseconds(String key) =>
-      '${(values[key] as num?)?.toStringAsFixed(1) ?? '—'} ms';
-  return 'Transport: ${number('transport')}\n'
-      'Status: ${values['connected'] == true ? 'Connected' : 'Disconnected'}\n'
-      'Pointer samples: ${number('pointerGenerated')}\n'
-      'Movement frames submitted: ${number('pointerSent')}\n'
-      'Movement coalesced: ${number('pointerCoalesced')}\n'
-      'Movement dropped: ${number('pointerDropped')}\n'
-      'Windows events accepted: ${number('serverReceived')}\n'
-      'Windows movement events accepted: ${number('serverMovesReceived')}\n'
-      'Heartbeat RTT median: ${milliseconds('rttMedianMs')} · '
-      'P95: ${milliseconds('rttP95Ms')} · max: ${milliseconds('rttMaxMs')}\n'
-      '16 ms flush schedule excess median: ${milliseconds('frameDelayMedianMs')} · '
-      'P95: ${milliseconds('frameDelayP95Ms')} · max: ${milliseconds('frameDelayMaxMs')}\n'
-      'Last Windows input apply: ${milliseconds('serverApplyMs')}\n'
-      'Pending movement is coalesced · WebSocket send buffer: not exposed by Dart API\n'
-      'Network send queue depth: not available from Dart WebSocket API\n'
-      'Unexpected disconnects: ${number('interruptions')}\n'
-      'RTT is heartbeat round trip, not visible cursor latency.';
-}
-
-class DesktopPreviewPanel extends StatelessWidget {
-  const DesktopPreviewPanel({required this.client, super.key});
-
-  final RemoteLinkInputClient client;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return AspectRatio(
-      aspectRatio: 16 / 9,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [colors.surfaceContainerHigh, colors.surfaceContainerLow],
-          ),
-          border: Border.all(color: colors.outlineVariant),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.desktop_windows_outlined, color: colors.primary),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Desktop preview',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  ValueListenableBuilder<bool>(
-                    valueListenable: client.screenShareActive,
-                    builder: (context, sharing, _) => DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: sharing
-                            ? colors.primaryContainer
-                            : colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        child: Text(
-                          sharing
-                              ? 'LIVE'
-                              : client.supportsScreenShare
-                              ? 'READY'
-                              : 'UNAVAILABLE',
-                          style: const TextStyle(fontSize: 10),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: client.screenShareActive,
-                    builder: (context, sharing, _) {
-                      final renderer = client.screenRenderer;
-                      if (sharing && renderer != null) {
-                        return RTCVideoView(renderer);
-                      }
-                      return Container(
-                        width: double.infinity,
-                        color: colors.surfaceContainerLow,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.desktop_windows_outlined,
-                                size: 30, color: colors.onSurfaceVariant),
-                            const SizedBox(height: 7),
-                            Text(
-                              client.supportsScreenShare
-                                  ? 'Live desktop appears here'
-                                  : 'Live view requires a RemoteLink WebRTC session',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              ValueListenableBuilder<bool>(
-                valueListenable: client.screenShareActive,
-                builder: (context, sharing, _) => SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: !client.supportsScreenShare
-                        ? null
-                        : () {
-                            final ok = sharing
-                                ? client.stopScreenShare()
-                                : client.requestScreenShare();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(ok
-                                    ? sharing
-                                        ? 'Stop request sent.'
-                                        : 'Request sent. Approve screen sharing on the PC.'
-                                    : 'Could not send the screen-sharing request.'),
-                                duration: const Duration(seconds: 3),
-                              ),
-                            );
-                          },
-                    icon: Icon(sharing ? Icons.stop_screen_share : Icons.cast),
-                    label: Text(sharing ? 'Stop screen sharing' : 'Request live screen'),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PowerMenu extends StatefulWidget {
-  const _PowerMenu({required this.client, required this.onSleepAccepted});
-
-  final RemoteLinkInputClient client;
-  final VoidCallback onSleepAccepted;
-
-  @override
-  State<_PowerMenu> createState() => _PowerMenuState();
-}
-
-class _PowerMenuState extends State<_PowerMenu> {
-  bool _sending = false;
-
-  Future<void> _sleep() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Put this PC to sleep?'),
-        content: const Text(
-          'RemoteLink will disconnect. You can wake the PC using its power button or a supported wake feature. Windows sign-in must be completed on the PC.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Sleep PC'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _sending = true);
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    final accepted = await widget.client.requestSleep();
-    if (!mounted) return;
-    setState(() => _sending = false);
-    if (accepted) {
-      widget.onSleepAccepted();
-      navigator.pop();
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Sleep request accepted. Disconnecting…')),
-      );
-    } else {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('The PC did not accept the sleep request. It may be locked or disconnected.'),
-        ),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(8, 8, 8, 12),
-              child: Text(
-                'PC power',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-            ),
-            ListTile(
-              enabled: widget.client.supportsSleep && !_sending,
-              onTap: widget.client.supportsSleep && !_sending ? _sleep : null,
-              leading: Icon(Icons.bedtime_outlined, color: colors.primary),
-              title: const Text('Sleep PC'),
-              subtitle: Text(
-                _sending
-                    ? 'Waiting for the PC…'
-                    : widget.client.supportsSleep
-                    ? 'Ask Windows to sleep after confirmation.'
-                    : 'Available on the local control connection only.',
-              ),
-              trailing: _sending
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : widget.client.supportsSleep
-                  ? const Icon(Icons.chevron_right)
-                  : const Icon(Icons.lock_outline),
-            ),
-            ListTile(
-              enabled: false,
-              leading: const Icon(Icons.power_settings_new),
-              title: const Text('Wake PC'),
-              subtitle: const Text('Wake-on-LAN is not configured.'),
-              trailing: const Icon(Icons.lock_outline),
-            ),
-            const Divider(height: 12),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.shield_outlined, color: colors.primary, size: 20),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      'Windows sign-in stays on your PC. RemoteLink will not collect or send your password.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class ConnectionDiagnostics extends StatefulWidget {
-  const ConnectionDiagnostics({required this.client, super.key});
-
-  final RemoteLinkInputClient client;
-
-  @override
-  State<ConnectionDiagnostics> createState() => _ConnectionDiagnosticsState();
-}
-
-class _ConnectionDiagnosticsState extends State<ConnectionDiagnostics> {
-  Timer? _refresh;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _refresh?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      Text(_diagnosticsText(widget.client.diagnostics));
-}
-
-class ScanPage extends StatefulWidget {
-  const ScanPage({super.key});
-
-  @override
-  State<ScanPage> createState() => _ScanPageState();
-}
-
-class _ScanPageState extends State<ScanPage> {
-  bool _handled = false;
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Scan pairing QR')),
-    body: MobileScanner(
-      onDetect: (capture) {
-        if (_handled) return;
-        for (final barcode in capture.barcodes) {
-          if (barcode.rawValue case final String value) {
-            _handled = true;
-            Navigator.of(context).pop(value);
-            return;
-          }
-        }
-      },
-    ),
-  );
-}
-
-class Touchpad extends StatefulWidget {
-  const Touchpad({required this.client, required this.sensitivity, super.key});
-
-  final RemoteLinkInputClient client;
-  final double sensitivity;
-
-  @override
-  State<Touchpad> createState() => _TouchpadState();
-}
-
-class _TouchpadState extends State<Touchpad> {
-  final Map<int, Offset> _pointers = {};
-  Timer? _frame;
-  DateTime? _downAt;
-  Offset? _downPosition;
-  bool _tapCandidate = false;
-  int _samplesSinceFlush = 0;
-  final Stopwatch _frameClock = Stopwatch();
-  int _lastFrameMicros = 0;
-  double _moveX = 0, _moveY = 0, _wheelX = 0, _wheelY = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _frameClock.start();
-    _frame = Timer.periodic(const Duration(milliseconds: 16), (_) {
-      final elapsed = _frameClock.elapsedMicroseconds;
-      final intervalMs = (elapsed - _lastFrameMicros) / 1000;
-      _lastFrameMicros = elapsed;
-      widget.client.recordFrameDelay(intervalMs > 16 ? intervalMs - 16 : 0);
-      _flush();
-    });
-  }
-
-  @override
-  void dispose() {
-    _frame?.cancel();
-    super.dispose();
-  }
-
-  void _flush() {
-    if (!widget.client.connected) {
-      if (_moveX != 0 || _moveY != 0) {
-        widget.client.recordPointerFrame(
-          coalesced: (_samplesSinceFlush - 1).clamp(0, 1 << 30).toInt(),
-          sent: false,
-        );
-      }
-      _moveX = _moveY = _wheelX = _wheelY = 0;
-      _samplesSinceFlush = 0;
-      return;
-    }
-    final dx = _moveX.truncate().clamp(-512, 512);
-    final dy = _moveY.truncate().clamp(-512, 512);
-    if (dx != 0 || dy != 0) {
-      final sent = widget.client.send('move', {'dx': dx, 'dy': dy});
-      widget.client.recordPointerFrame(
-        coalesced: (_samplesSinceFlush - 1).clamp(0, 1 << 30).toInt(),
-        sent: sent,
-      );
-      _samplesSinceFlush = 0;
-      if (sent) {
-        _moveX -= dx;
-        _moveY -= dy;
-      } else {
-        _moveX = _moveY = 0;
-      }
-    }
-    final x = (_wheelX / 24).truncate().clamp(-16, 16);
-    final y = (_wheelY / 24).truncate().clamp(-16, 16);
-    if (x != 0 || y != 0) {
-      if (widget.client.send('scroll', {'x': x, 'y': y})) {
-        _wheelX -= x * 24;
-        _wheelY -= y * 24;
-      } else {
-        _wheelX = _wheelY = 0;
-      }
-    }
-  }
-
-  void _down(PointerDownEvent event) {
-    if (_pointers.isEmpty) {
-      _tapCandidate = true;
-      _downAt = DateTime.now();
-      _downPosition = event.localPosition;
-    } else {
-      _tapCandidate = false;
-      _moveX = _moveY = 0;
-    }
-    _pointers[event.pointer] = event.localPosition;
-  }
-
-  void _move(PointerMoveEvent event) {
-    final previous = _pointers[event.pointer];
-    if (previous == null) return;
-    final delta = event.localPosition - previous;
-    _pointers[event.pointer] = event.localPosition;
-    if (_downPosition != null &&
-        (event.localPosition - _downPosition!).distance > 8) {
-      _tapCandidate = false;
-    }
-    if (_pointers.length == 2) {
-      _wheelX -= delta.dx / 2;
-      _wheelY += delta.dy / 2;
-    } else if (!_tapCandidate) {
-      widget.client.recordPointerSample();
-      _samplesSinceFlush++;
-      _moveX += delta.dx * widget.sensitivity;
-      _moveY += delta.dy * widget.sensitivity;
-    }
-  }
-
-  void _up(PointerUpEvent event) {
-    _flush();
-    _pointers.remove(event.pointer);
-    if (_tapCandidate &&
-        _downAt != null &&
-        DateTime.now().difference(_downAt!) <
-            const Duration(milliseconds: 350)) {
-      widget.client.send('click', {'button': 'left'});
-    }
-    _tapCandidate = false;
-  }
-
-  void _cancel(PointerCancelEvent event) {
-    _pointers.remove(event.pointer);
-    _tapCandidate = false;
-    _moveX = _moveY = _wheelX = _wheelY = 0;
-  }
-
-  @override
-  Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.opaque,
-    onPointerDown: _down,
-    onPointerMove: _move,
-    onPointerUp: _up,
-    onPointerCancel: _cancel,
-    child: Container(
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).colorScheme.outline),
-      ),
-      child: const Text(
-        'Touchpad\n\nMove • Tap to click • Two fingers to scroll',
-        textAlign: TextAlign.center,
       ),
     ),
   );

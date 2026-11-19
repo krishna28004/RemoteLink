@@ -87,6 +87,9 @@ internal sealed class TrayContext : ApplicationContext
     {
         status = new ToolStripMenuItem("Starting") { Enabled = false };
         remoteStatus = new ToolStripMenuItem("Remote access: not configured") { Enabled = false };
+        try { EnsureStartupDefault(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { _ = error; /* Keep startup opt-in available if Windows policy blocks the default. */ }
         var menu = new ContextMenuStrip();
         menu.Items.Add(status);
         menu.Items.Add(remoteStatus);
@@ -648,6 +651,17 @@ internal sealed class TrayContext : ApplicationContext
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
         return key?.GetValue("RemoteLink") is string;
+    }
+
+    private static void EnsureStartupDefault()
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink");
+        string preference = Path.Combine(folder, "startup-preference-set.dat");
+        string launcher = Path.Combine(AppContext.BaseDirectory, "Open RemoteLink.vbs");
+        if (File.Exists(preference) || !File.Exists(launcher)) return;
+        SetStartup(true);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(preference, "enabled");
     }
 
     private static void SetStartup(bool enabled)

@@ -55,6 +55,7 @@ class TrustedPcStore {
     : _storage = storage ?? const FlutterSecureStorage();
 
   static const _key = 'trusted_pcs_v1';
+  static const _lastSelectedKey = 'last_selected_pc_v1';
   final FlutterSecureStorage _storage;
 
   Future<List<TrustedPc>> load() async {
@@ -81,8 +82,18 @@ class TrustedPcStore {
     value: jsonEncode(devices.map((d) => d.toJson()).toList()),
   );
 
+  Future<String?> lastSelectedId() => _storage.read(key: _lastSelectedKey);
+
+  Future<void> select(String id) => _storage.write(
+    key: _lastSelectedKey,
+    value: id,
+  );
+
   Future<void> forget(String id) async {
     final devices = await load();
     await save(devices.where((device) => device.id != id).toList());
+    if (await lastSelectedId() == id) {
+      await _storage.delete(key: _lastSelectedKey);
+    }
   }
 }
