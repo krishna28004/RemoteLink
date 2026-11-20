@@ -28,3 +28,23 @@ Audit date: 17 November 2026; user-reported update: 19 November 2026. “Not tes
 - JavaScript syntax checks for local controller and remote WebRTC client/modules: passed.
 
 Automated source/loopback checks are not substitutes for the external network and physical Android cases above.
+
+## Product milestone update, 21 November 2026
+
+| Scenario | Result | Evidence or next test |
+| --- | --- | --- |
+| Android candidate installation, QR, approval and desktop input on prior build | PASS - physical device | User observed installation, pointer, clicks, keyboard and tunneled mobile-data control. Repeat against current candidate. |
+| Windows desktop capture and outbound VP8 | PASS - physical device, Windows sender only | The Windows log recorded a capture track, video source attachment, encoded frames and sent packets on a direct peer. |
+| Frame display and five-minute Screen View | BLOCKED | No Android listed by ADB. Requires direct phone observation or instrumentation. |
+| Windows WebView2 repeat initialization | FAIL | At least one recorded run stopped with COM 8007139F. |
+| Loopback staging registry and WSS signaling | PASS - automated | Registry constraints, authenticated offer/answer, origin rejection and end-of-candidates regression. |
+| Native Android route ordering, finite backoff and paused session handling | PASS - automated | Five connection policy cases. |
+| Same saved PC over both LAN and mobile data | BLOCKED | Physical devices and stable signaling address. Verify the same approval and no QR rescan. |
+| Different Wi-Fi, forced TURN and cellular recovery | BLOCKED | No verified deployed TURN or stable signaling environment. |
+| Windows installer fresh install/repair/uninstall and reboot startup | NOT TESTED | Installer not implemented. |
+| Public release signing and distribution | NOT TESTED | Publisher signing and download channel pending. |
+| PowerPoint commands, laser, DPI, projector, lock and duplicate handling | NOT TESTED | Presentation feature not implemented. |
+| Physical route timing, first accepted input and CPU/RAM | NOT TESTED | Record repeated trials with a current phone build. |
+
+Flutter analysis passed and all 16 tests passed. The tray and signaling release builds passed with no warnings or errors. Windows protocol, DPAPI device store, registry, browser-origin allowlist and authenticated signaling checks passed. This does not validate a physical handset on the new candidate.
+The 0.2.10 ARM64 APK built successfully and matched the prior preview signing certificate. Current physical installation, sign-in and connection tests remain open.

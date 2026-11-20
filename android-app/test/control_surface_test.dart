@@ -7,6 +7,10 @@ import 'package:remotelink_android/features/control/control_widgets.dart';
 
 class _InputClient implements RemoteLinkInputClient {
   @override
+  final flutter.ValueNotifier<String> screenStatus = flutter.ValueNotifier(
+    "Request live screen",
+  );
+  @override
   final flutter.ValueNotifier<bool> screenShareActive = flutter.ValueNotifier(
     false,
   );
@@ -81,5 +85,6 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.screenShareActive.dispose();
+    client.screenStatus.dispose();
   });
 }

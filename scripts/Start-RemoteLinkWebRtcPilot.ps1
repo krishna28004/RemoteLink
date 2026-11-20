@@ -33,14 +33,67 @@ if ($LASTEXITCODE -ne 0 -or !($sdkVersions | Where-Object { $_ -match '^10\.' })
     Stop-WithGuidance 'This development pilot requires the .NET 10 SDK.' $dotnetDownload
 }
 
-if (Get-Process -Name 'RemoteLink.Tray' -ErrorAction SilentlyContinue) {
-    Write-Host 'Exit RemoteLink from its tray menu before starting the WebRTC pilot.' -ForegroundColor Yellow
-    [void](Read-Host 'Press Enter to close')
-    exit 2
+function Stop-RemoteLinkPilotProcesses {
+    $stopped = 0
+    # Never stop this launcher or any shell that invoked it. An old pilot can
+    # be running from a parent PowerShell window whose command line mentions
+    # this script; killing that parent would close the new launch immediately.
+    $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $byId = @{}
+    foreach ($item in $allProcesses) { $byId[[int]$item.ProcessId] = $item }
+    $excluded = @([int]$PID)
+    $parentId = [int]$byId[[int]$PID].ParentProcessId
+    while ($parentId -and $excluded -notcontains $parentId) {
+        $excluded += $parentId
+        $parentId = [int]$byId[$parentId].ParentProcessId
+    }
+    $pilots = @($allProcesses | Where-Object {
+        $_.Name -eq 'powershell.exe' -and
+        $excluded -notcontains [int]$_.ProcessId -and
+        $_.CommandLine -match 'Start-RemoteLinkWebRtcPilot\.ps1'
+    })
+    foreach ($process in $pilots) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+        $stopped++
+    }
+    foreach ($process in @(Get-Process -Name 'RemoteLink.Tray' -ErrorAction SilentlyContinue)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        $stopped++
+    }
+    $dotnets = @($allProcesses | Where-Object {
+        $_.Name -eq 'dotnet.exe' -and $_.CommandLine -match 'RemoteLink\.(Signaling|Companion)\.dll'
+    })
+    foreach ($process in $dotnets) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+        $stopped++
+    }
+    $tunnels = @($allProcesses | Where-Object {
+        $_.Name -eq 'cloudflared.exe' -and
+        $_.CommandLine -match '--url\s+http://127\.0\.0\.1:(5090|5080)(\s|$)'
+    })
+    foreach ($process in $tunnels) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+        $stopped++
+    }
+    if ($stopped) {
+        Write-Host "Stopped $stopped previous RemoteLink pilot process(es)." -ForegroundColor Yellow
+    }
+    for ($attempt = 0; $attempt -lt 25; $attempt++) {
+        $busy = @(Get-NetTCPConnection -State Listen -LocalPort 5090,5080 -ErrorAction SilentlyContinue)
+        if (!$busy.Count) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    $busy = @(Get-NetTCPConnection -State Listen -LocalPort 5090,5080 -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($busy.Count) {
+        $owner = Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue
+        $name = if ($owner) { "$($owner.ProcessName) (PID $($owner.Id))" } else { "PID $($busy[0].OwningProcess)" }
+        throw "Port $($busy[0].LocalPort) is still in use by $name. Close that program and try again."
+    }
 }
-if (Get-NetTCPConnection -State Listen -LocalPort 5090 -ErrorAction SilentlyContinue) {
-    throw 'Port 5090 is already in use. Close the existing signaling process before starting this pilot.'
-}
+
+# A previous pilot can survive a closed launcher window. Stop it instead of
+# making the user hunt for the old signaling service or tray process.
+Stop-RemoteLinkPilotProcesses
 
 $package = Join-Path $repository 'artifacts\signaling-webrtc-pilot'
 $trayPackage = Join-Path $repository 'artifacts\tray-webrtc-pilot'
@@ -103,6 +156,8 @@ try {
         $env:RemoteLink__ProvisionKey = $key
         $env:RemoteLink__BrowserOrigin = $origin
         $env:RemoteLink__SignalingPort = '5090'
+        # Required for authenticated Windows peers to create WebRTC rooms.
+        $env:RemoteLink__EnableDesktopPilot = 'true'
         & $dotnetPath $dllPath
     } -ArgumentList @($signalDll, $signalOrigin, $provisionKey, $dotnet.Source)
     $provisionKey = $null
@@ -125,7 +180,11 @@ try {
     Write-Host ''
     Write-Host 'Temporary RemoteLink WebRTC pilot is ready.' -ForegroundColor Green
     Write-Host "Signaling: $signalOrigin"
-    Write-Host 'ICE mode: direct WebRTC with public STUN only; no TURN relay is configured.' -ForegroundColor Yellow
+    if ($health.turnConfigured) {
+        Write-Host 'Video mode: direct WebRTC with TURN fallback configured.'
+    } else {
+        Write-Host 'Video mode: direct WebRTC. Try both devices on the same Wi-Fi first; some mobile networks require a TURN relay.' -ForegroundColor Yellow
+    }
     Write-Host 'The second tunnel address and this PC must remain online. A restarted tunnel needs a fresh pairing QR.'
     Write-Host 'Starting the existing temporary controller tunnel now…'
     & $startControllerTunnel -TrayExecutable (Join-Path $trayPackage 'RemoteLink.Tray.exe') -CloudflaredPath $cloudflaredPath

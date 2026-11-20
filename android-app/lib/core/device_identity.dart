@@ -10,8 +10,35 @@ class PhoneDeviceIdentity {
     required this.publicKey,
   });
 
+  // SubjectPublicKeyInfo: id-ecPublicKey / prime256v1 / uncompressed point.
+  static const List<int> _spkiPrefix = <int>[
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02,
+    0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
+    0x42, 0x00,
+  ];
+
   final String privateScalarHex;
   final String publicKey;
+
+  /// Derives the stored phone's SPKI public key. Older app records did not
+  /// always persist [publicKey]; the private scalar is still enough to recover
+  /// the same identity without forcing a new pairing QR.
+  static String publicKeyFor(String privateScalarHex) {
+    try {
+      final domain = ECDomainParameters('prime256v1');
+      final scalar = BigInt.parse(privateScalarHex, radix: 16);
+      if (scalar <= BigInt.zero || scalar >= domain.n) {
+        throw const FormatException('Invalid phone identity.');
+      }
+      final point = (domain.G * scalar)!.getEncoded(false);
+      if (point.length != 65 || point.first != 4) {
+        throw StateError('Could not derive a P-256 phone identity.');
+      }
+      return base64Encode([..._spkiPrefix, ...point]);
+    } on FormatException {
+      throw StateError('The saved phone identity is invalid. Pair again.');
+    }
+  }
 
   static PhoneDeviceIdentity create() {
     final domain = ECDomainParameters('prime256v1');
@@ -26,36 +53,7 @@ class PhoneDeviceIdentity {
       throw StateError('Could not create a P-256 phone identity.');
     }
 
-    // SubjectPublicKeyInfo: id-ecPublicKey / prime256v1 / uncompressed point.
-    const spkiPrefix = <int>[
-      0x30,
-      0x59,
-      0x30,
-      0x13,
-      0x06,
-      0x07,
-      0x2A,
-      0x86,
-      0x48,
-      0xCE,
-      0x3D,
-      0x02,
-      0x01,
-      0x06,
-      0x08,
-      0x2A,
-      0x86,
-      0x48,
-      0xCE,
-      0x3D,
-      0x03,
-      0x01,
-      0x07,
-      0x03,
-      0x42,
-      0x00,
-    ];
-    final spki = Uint8List.fromList([...spkiPrefix, ...point]);
+    final spki = Uint8List.fromList([..._spkiPrefix, ...point]);
     return PhoneDeviceIdentity(
       privateScalarHex: _bigIntHex(privateKey.d!),
       publicKey: base64Encode(spki),

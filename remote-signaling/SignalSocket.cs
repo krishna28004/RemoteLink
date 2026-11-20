@@ -6,6 +6,7 @@ internal static class SignalSocket
 {
     public const string Protocol = "remotelink.signal.v1";
     private const int MaxMessageSize = 24 * 1024;
+    private static readonly Lock DiagnosticLock = new();
 
     public static async Task Run(HttpContext http, Room room, Peer role)
     {
@@ -15,6 +16,7 @@ internal static class SignalSocket
         try
         {
             using var socket = await http.WebSockets.AcceptWebSocketAsync(Protocol);
+            Log(role, "socket-open");
             var inbox = role == Peer.Host ? room.ToHost.Reader : room.ToPhone.Reader;
             var outbox = role == Peer.Host ? room.ToPhone.Writer : room.ToHost.Writer;
             var sending = Send(socket, inbox, lifetime.Token);
@@ -29,6 +31,7 @@ internal static class SignalSocket
         }
         finally
         {
+            Log(role, "socket-closed");
             await room.SignalStopped.CancelAsync();
         }
     }
@@ -44,6 +47,7 @@ internal static class SignalSocket
         byte[] buffer = new byte[MaxMessageSize];
         string nextDescription = role == Peer.Phone ? "offer" : "answer";
         int candidates = 0;
+        string lastDescription = nextDescription;
         while (!token.IsCancellationRequested)
         {
             int length = 0;
@@ -57,13 +61,50 @@ internal static class SignalSocket
             } while (!result.EndOfMessage);
 
             var payload = buffer.AsMemory(0, length);
-            if (!TryClassify(payload, ref nextDescription, ref candidates)) return;
+            if (!TryClassify(payload, ref nextDescription, ref candidates, out bool endOfCandidates))
+            {
+                Log(role, "invalid-frame");
+                return;
+            }
+            if (endOfCandidates) Log(role, "ice-complete");
+            else if (nextDescription != lastDescription)
+            {
+                Log(role, nextDescription == "answer" ? "offer-received" : "answer-received");
+                lastDescription = nextDescription;
+            }
+            // Chromium emits an empty candidate at the end of gathering. Consume
+            // it without forwarding: older Flutter receivers expect a candidate line.
+            if (endOfCandidates) continue;
             if (!outbox.TryWrite(payload.ToArray())) return;
         }
     }
 
-    private static bool TryClassify(ReadOnlyMemory<byte> payload, ref string nextDescription, ref int candidates)
+    private static void Log(Peer role, string stage)
     {
+        try
+        {
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RemoteLink", "diagnostics");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "signaling-flow.jsonl");
+            lock (DiagnosticLock)
+            {
+                if (File.Exists(path) && new FileInfo(path).Length >= 128 * 1024)
+                    File.Move(path, path + ".previous", overwrite: true);
+                File.AppendAllText(path, JsonSerializer.Serialize(new
+                {
+                    timestamp = DateTimeOffset.UtcNow,
+                    role = role == Peer.Host ? "windows" : "phone",
+                    stage
+                }) + Environment.NewLine);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+    private static bool TryClassify(ReadOnlyMemory<byte> payload, ref string nextDescription, ref int candidates,
+        out bool endOfCandidates)
+    {
+        endOfCandidates = false;
         try
         {
             using var document = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 5 });
@@ -81,10 +122,13 @@ internal static class SignalSocket
                     candidates = 0;
                     return true;
                 case "candidate":
-                    return candidates < 64 && ++candidates <= 64 &&
-                        root.TryGetProperty("candidate", out var candidate) &&
-                        candidate.TryGetProperty("candidate", out var line) &&
-                        line.GetString() is { Length: > 0 and <= 2048 };
+                    if (candidates >= 64 || !root.TryGetProperty("candidate", out var candidate) ||
+                        !candidate.TryGetProperty("candidate", out var line) ||
+                        line.GetString() is not { Length: <= 2048 } candidateLine)
+                        return false;
+                    candidates++;
+                    endOfCandidates = candidateLine.Length == 0;
+                    return true;
                 default:
                     return false;
             }

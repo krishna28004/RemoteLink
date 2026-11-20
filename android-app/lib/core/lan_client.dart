@@ -14,6 +14,7 @@ abstract interface class RemoteLinkInputClient {
   bool get supportsScreenShare;
   RTCVideoRenderer? get screenRenderer;
   ValueListenable<bool> get screenShareActive;
+  ValueListenable<String> get screenStatus;
   Map<String, Object?> get diagnostics;
   void recordPointerSample();
   void recordFrameDelay(double delayMs);
@@ -37,6 +38,15 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     _http.connectionTimeout = const Duration(seconds: 6);
   }
 
+  final _screenStatus = ValueNotifier<String>(
+    'Desktop video needs a WebRTC connection',
+  );
+  @override
+  ValueListenable<String> get screenStatus => _screenStatus;
+  String? remoteFailure;
+  int? savedConnectionMs;
+  int? savedAuthenticationMs;
+  int? savedSessionMs;
   final PairingLink link;
   void Function(String) onStatus;
   late final HttpClient _http;
@@ -84,6 +94,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
         : samples[((samples.length - 1) * fraction).round()];
     return {
       'transport': _transport,
+      'remoteFailure': remoteFailure,
+      'savedConnectionMs': savedConnectionMs,
+      'savedAuthenticationMs': savedAuthenticationMs,
+      'savedSessionMs': savedSessionMs,
       'connected': connected,
       'pointerGenerated': _pointerGenerated,
       'pointerSent': _pointerSent,
@@ -140,6 +154,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   }) async {
     if (_closed) throw StateError('Connection closed.');
     final request = await _http.postUrl(link.origin.resolve(path));
+    request.followRedirects = false;
     request.headers.set('Origin', link.origin.origin);
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
     if (cookie != null) request.headers.set(HttpHeaders.cookieHeader, cookie);
@@ -262,6 +277,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       },
       customClient: _http,
     ).timeout(const Duration(seconds: 8));
+    if (_closed) {
+      await socket.close();
+      throw StateError('Connection closed.');
+    }
     _socket = socket;
     _transport = 'WebSocket';
     final ready = Completer<void>();
@@ -297,9 +316,9 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
             case 'power-result':
               final id = message['requestId'];
               if (id is String && message['status'] is String) {
-                _pendingPowerResults.remove(id)?.complete(
-                  message['status'] == 'accepted',
-                );
+                _pendingPowerResults
+                    .remove(id)
+                    ?.complete(message['status'] == 'accepted');
               }
           }
         } on FormatException {
@@ -328,6 +347,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       cancelOnError: true,
     );
     await ready.future.timeout(const Duration(seconds: 8));
+    if (_closed) return;
     _heartbeat = Timer.periodic(const Duration(seconds: 2), (_) {
       final lastPong = _lastPong;
       if (lastPong == null ||
@@ -361,9 +381,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   Future<bool> requestSleep() async {
     if (!connected) return false;
     final random = Random.secure();
-    final requestId = List<int>.generate(16, (_) => random.nextInt(256))
-        .map((value) => value.toRadixString(16).padLeft(2, '0'))
-        .join();
+    final requestId = List<int>.generate(
+      16,
+      (_) => random.nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
     final result = Completer<bool>();
     _pendingPowerResults[requestId] = result;
     if (!send('sleep', {'requestId': requestId})) {
@@ -390,13 +411,14 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
+    _http.close(force: true);
     await _socket?.close();
     for (final result in _pendingPowerResults.values) {
       if (!result.isCompleted) result.complete(false);
     }
     _pendingPowerResults.clear();
-    _http.close(force: true);
     _screenShareActive.dispose();
+    _screenStatus.dispose();
     _session = null;
     _pendingCookie = null;
     _transport = 'Disconnected';

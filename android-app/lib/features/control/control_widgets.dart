@@ -10,7 +10,15 @@ String _diagnosticsText(Map<String, Object?> values) {
   String number(String key) => values[key]?.toString() ?? '—';
   String milliseconds(String key) =>
       '${(values[key] as num?)?.toStringAsFixed(1) ?? '—'} ms';
-  return 'Transport: ${number('transport')}\n'
+  return 'Video: ${number('video')}\n'
+      'ICE: ${number('ice')} · SDP: ${number('sdp')}\n'
+      'Remote ICE candidates: ${number('remoteCandidates')} · Motion channel: ${number('motionChannel')}\n'
+      'Video track: ${number('videoTrack')} · Renderer ready: ${number('rendererReady')}\n'
+      'Codec: ${number('codec')} · First rendered frame: ${number('firstFrameMs')} ms\n'
+      'Video frames received: ${number('framesReceived')} · decoded: ${number('framesDecoded')} · dropped: ${number('framesDropped')}\n'
+      'Video bytes received: ${number('bytesReceived')} · FPS: ${number('framesPerSecond')}\n'
+      'WebRTC fallback reason: ${values['remoteFailure'] ?? 'none'}\n'
+      'Transport: ${number('transport')}\n'
       'Status: ${values['connected'] == true ? 'Connected' : 'Disconnected'}\n'
       'Pointer samples: ${number('pointerGenerated')}\n'
       'Movement frames submitted: ${number('pointerSent')}\n'
@@ -91,6 +99,7 @@ class ControlSurface extends StatelessWidget {
     required this.pcName,
     required this.sensitivity,
     required this.onPower,
+    this.onConnectVideo,
     required this.onLeftClick,
     required this.onRightClick,
     required this.onKeyboard,
@@ -101,6 +110,7 @@ class ControlSurface extends StatelessWidget {
   final String pcName;
   final double sensitivity;
   final VoidCallback onPower, onLeftClick, onRightClick, onKeyboard;
+  final VoidCallback? onConnectVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +131,11 @@ class ControlSurface extends StatelessWidget {
         ),
       ),
     );
-    final preview = DesktopPreviewPanel(key: ObjectKey(client), client: client);
+    final preview = DesktopPreviewPanel(
+      key: ObjectKey(client),
+      client: client,
+      onConnectVideo: onConnectVideo,
+    );
     final pad = Touchpad(
       key: ObjectKey(client),
       client: client,
@@ -239,7 +253,12 @@ class _ControlButton extends StatelessWidget {
 }
 
 class DesktopPreviewPanel extends StatelessWidget {
-  const DesktopPreviewPanel({required this.client, super.key});
+  const DesktopPreviewPanel({
+    required this.client,
+    this.onConnectVideo,
+    super.key,
+  });
+  final VoidCallback? onConnectVideo;
 
   final RemoteLinkInputClient client;
 
@@ -250,9 +269,10 @@ class DesktopPreviewPanel extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: client.screenShareActive,
-    builder: (context, sharing, _) {
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: client.screenStatus,
+    builder: (context, status, _) {
+      final sharing = client.screenShareActive.value;
       final colors = Theme.of(context).colorScheme;
       final renderer = client.screenRenderer;
       return ClipRRect(
@@ -273,25 +293,31 @@ class DesktopPreviewPanel extends StatelessWidget {
                           : Icons.monitor_outlined,
                     ),
                     label: Text(
-                      client.supportsScreenShare
-                          ? 'Request live screen'
-                          : 'Desktop view · WebRTC required',
+                      !client.supportsScreenShare && onConnectVideo != null
+                          ? 'Connect for screen view'
+                          : status,
                     ),
-                    onPressed: () {
-                      if (!client.supportsScreenShare) {
-                        _feedback(
-                          context,
-                          'On Windows, start the RemoteLink WebRTC pilot and pair from its QR to enable Desktop View.',
-                        );
-                      } else {
-                        _feedback(
-                          context,
-                          client.requestScreenShare()
-                              ? 'Approve screen sharing in the RemoteLink window on your PC.'
-                              : 'Could not reach the PC. Refresh the connection and try again.',
-                        );
-                      }
-                    },
+                    onPressed: status.endsWith("…")
+                        ? null
+                        : () {
+                            if (!client.supportsScreenShare) {
+                              if (onConnectVideo != null) {
+                                onConnectVideo!();
+                                return;
+                              }
+                              _feedback(
+                                context,
+                                'Video setup: ${client.diagnostics['remoteFailure'] ?? 'This PC is connected over WebSocket.'}',
+                              );
+                            } else {
+                              _feedback(
+                                context,
+                                client.requestScreenShare()
+                                    ? 'Approve screen sharing in the RemoteLink window on your PC.'
+                                    : 'Could not reach the PC. Refresh the connection and try again.',
+                              );
+                            }
+                          },
                   ),
                 ),
               if (sharing)

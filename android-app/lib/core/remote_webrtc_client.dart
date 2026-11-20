@@ -14,9 +14,15 @@ import 'trusted_pc_store.dart';
 /// Native Flutter client for the existing RemoteLink remote-signaling protocol.
 /// Device enrollment and signed peer proof happen before controls are enabled.
 class RemoteLinkRemoteClient implements RemoteLinkInputClient {
-  RemoteLinkRemoteClient(this.device, {required this.onStatus});
+  RemoteLinkRemoteClient(this.device, {required this.onStatus}) {
+    // A setup failure can arrive before connect() starts awaiting readiness.
+    unawaited(_ready.future.then<void>((_) {}, onError: (Object _) {}));
+  }
 
   final TrustedPc device;
+  int? savedConnectionMs;
+  int? savedAuthenticationMs;
+  int? savedSessionMs;
   final void Function(String) onStatus;
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8);
@@ -30,6 +36,20 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   RTCDataChannel? _input;
   RTCDataChannel? _motion;
   RTCVideoRenderer? _screenRenderer;
+  MediaStream? _remoteScreenStream;
+  MediaStream? _ownedScreenStream;
+  MediaStreamTrack? _remoteScreenTrack;
+  Timer? _screenDeadline;
+  bool _screenSourceApproved = false;
+  int _screenGeneration = 0;
+  String _iceState = 'new';
+  String _sdpStage = 'not started';
+  int _remoteCandidates = 0;
+  final _screenStart = Stopwatch();
+  int? _firstFrameMs;
+  Map<String, Object?> _videoStats = {};
+  bool _samplingVideo = false;
+  final _screenStatus = ValueNotifier<String>('Request live screen');
   final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
   final Map<String, Completer<bool>> _pendingPowerResults = {};
   StreamSubscription<dynamic>? _signalSubscription;
@@ -55,8 +75,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   bool get connected =>
       !_closed &&
       _authorized &&
-      _input?.state == RTCDataChannelState.RTCDataChannelOpen &&
-      _motion?.state == RTCDataChannelState.RTCDataChannelOpen;
+      _input?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   @override
   bool get supportsSleep => true;
@@ -66,6 +85,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
 
   @override
   RTCVideoRenderer? get screenRenderer => _screenRenderer;
+
+  @override
+  ValueListenable<String> get screenStatus => _screenStatus;
 
   @override
   ValueListenable<bool> get screenShareActive => _screenShareActive;
@@ -100,6 +122,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return {
       'transport': 'WebRTC (${_path ?? 'negotiating'})',
       'connected': connected,
+      'savedConnectionMs': savedConnectionMs,
+      'savedAuthenticationMs': savedAuthenticationMs,
+      'savedSessionMs': savedSessionMs,
+      'video': _screenStatus.value,
+      'firstFrameMs': _firstFrameMs,
+      ..._videoStats,
+      'ice': _iceState,
+      'sdp': _sdpStage,
+      'remoteCandidates': _remoteCandidates,
+      'videoTrack': _remoteScreenTrack != null,
+      'rendererReady': _screenRenderer != null,
+      'motionChannel': _motion?.state?.name,
       'pointerGenerated': _generated,
       'pointerSent': _sent,
       'pointerCoalesced': _coalesced,
@@ -173,14 +207,10 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   }
 
   Future<void> connect() async {
+    final elapsed = Stopwatch()..start();
     final origin = device.remoteOrigin;
     final pcId = device.remotePcId;
     final pcKey = device.remotePcKey;
-    if (device.phonePublicKey == null || device.phonePublicKey!.isEmpty) {
-      throw StateError(
-        'The saved phone identity is incomplete. Pair this phone again.',
-      );
-    }
     if (origin == null || pcId == null || pcKey == null) {
       throw StateError(
         'This saved PC has no RemoteLink internet identity. Pair it again from an updated Windows tray.',
@@ -196,12 +226,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       );
     }
     onStatus('Authenticating with RemoteLink…');
-    final phoneCredential = await _authenticatePhone(
-      origin,
-      pcId,
-      device.id,
-      pcKey,
-    );
+    final phoneCredential = await _authenticatePhone(origin, pcId, device.id);
+    savedAuthenticationMs = elapsed.elapsedMilliseconds;
     final created = await _request(
       origin,
       '/v1/connections/$pcId',
@@ -216,7 +242,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Waiting for your PC…');
     Map<String, dynamic>? session;
-    for (var i = 0; i < 80 && !_closed; i++) {
+    final waitForPc = Stopwatch()..start();
+    while (!_closed && waitForPc.elapsed < const Duration(seconds: 18)) {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
       final pending = await _request(
         origin,
@@ -259,9 +286,12 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Negotiating secure WebRTC connection…');
     await _negotiate(origin, token);
-    await _ready.future.timeout(const Duration(seconds: 30));
+    await _ready.future.timeout(const Duration(seconds: 20));
+    if (_closed) return;
+    savedSessionMs = elapsed.elapsedMilliseconds;
     _heartbeat = Timer.periodic(const Duration(seconds: 4), (_) {
       if (_closed) return;
+      if (_screenSourceApproved) unawaited(_sampleVideo());
       if (_pongAt != null &&
           DateTime.now().difference(_pongAt!) > const Duration(seconds: 12)) {
         _interruptions++;
@@ -271,7 +301,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         _ping = Stopwatch()..start();
       }
     });
-    _path = await _selectedPath();
+    unawaited(
+      _selectedPath().then((path) {
+        if (!_closed) _path = path;
+      }),
+    );
     onStatus('Connected remotely to ${device.name}.');
   }
 
@@ -279,12 +313,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     String origin,
     String pcId,
     String phoneId,
-    String publicKey,
   ) async {
     final challenge = await _request(
       origin,
       '/v1/devices/phone/challenge',
-      body: {'pcId': pcId, 'deviceId': phoneId, 'publicKey': publicKey},
+      body: device.phoneChallengeBody(),
     );
     final nonce = challenge['nonce'];
     if (nonce is! String || !RegExp(r'^[A-Fa-f0-9]{64}$').hasMatch(nonce)) {
@@ -346,52 +379,64 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       'iceServers': servers,
       'sdpSemantics': 'unified-plan',
     });
+    if (_closed) {
+      await peer.dispose();
+      return;
+    }
     _peer = peer;
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
+    if (_closed) {
+      await renderer.dispose();
+      return;
+    }
     _screenRenderer = renderer;
     renderer.onFirstFrameRendered = () {
-      if (!_closed && renderer.srcObject != null) {
-        _screenShareActive.value = true;
+      if (_closed || !_screenSourceApproved || renderer.srcObject == null) {
+        return;
       }
+      _screenDeadline?.cancel();
+      _screenShareActive.value = true;
+      _firstFrameMs = _screenStart.elapsedMilliseconds;
+      _screenStatus.value = 'Live desktop';
     };
-    renderer.onResize = () {
-      if (!_closed &&
-          renderer.srcObject != null &&
-          renderer.videoWidth > 0 &&
-          renderer.videoHeight > 0) {
-        _screenShareActive.value = true;
-      }
+    peer.onIceConnectionState = (state) => _iceState = state.name;
+    peer.onTrack = (event) {
+      if (event.track.kind != 'video' || _closed) return;
+      _remoteScreenTrack = event.track;
+      _remoteScreenStream = event.streams.firstOrNull;
+      event.track.onEnded = () {
+        if (!_closed && identical(_remoteScreenTrack, event.track)) {
+          _remoteScreenTrack = null;
+          _remoteScreenStream = null;
+          _resetScreen('Desktop video track ended');
+        }
+      };
+      if (_screenSourceApproved) unawaited(_attachScreen());
     };
     await peer.addTransceiver(
       kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
     );
-    peer.onTrack = (event) {
-      if (event.track.kind != 'video' ||
-          event.streams.isEmpty ||
-          _closed ||
-          !_authorized) {
-        return;
-      }
-      renderer.srcObject = event.streams.first;
-      event.track.onEnded = () {
-        if (_closed) return;
-        renderer.srcObject = null;
-        _screenShareActive.value = false;
-      };
-    };
     final reliable = await peer.createDataChannel(
       'remotelink.v1',
       RTCDataChannelInit()..ordered = true,
     );
+    if (_closed) {
+      await reliable.close();
+      return;
+    }
+    _input = reliable;
     final motion = await peer.createDataChannel(
       'remotelink.motion.v1',
       RTCDataChannelInit()
         ..ordered = false
         ..maxRetransmitTime = 100,
     );
-    _input = reliable;
+    if (_closed) {
+      await motion.close();
+      return;
+    }
     _motion = motion;
     _attach(reliable, true);
     _attach(motion, false);
@@ -406,11 +451,16 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       origin,
       '$roomPath/signal',
     ).replace(scheme: 'wss');
-    _signal = await WebSocket.connect(
+    final signal = await WebSocket.connect(
       socketUri.toString(),
       protocols: ['remotelink.signal.v1', 'ticket.$ticket'],
-      headers: {'Origin': Uri.parse(origin).origin},
+      customClient: _http,
     ).timeout(const Duration(seconds: 10));
+    if (_closed) {
+      await signal.close();
+      return;
+    }
+    _signal = signal;
     peer.onIceCandidate = (candidate) {
       final map = candidate.toMap() as Map<String, dynamic>;
       if (candidate.candidate == null) return;
@@ -433,7 +483,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       },
       onError: (Object error) {
         if (!_ready.isCompleted) _ready.completeError(error);
-        onStatus('Remote signaling connection failed.');
+        if (!_authorized && !_closed) {
+          onStatus('Remote signaling connection failed.');
+        }
       },
       onDone: () {
         if (!_closed && !_ready.isCompleted) {
@@ -442,6 +494,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       },
     );
     final offer = await peer.createOffer();
+    _sdpStage = "offer created";
     _updatingLocalDescription = true;
     await peer.setLocalDescription(offer);
     await _sendLocalDescription();
@@ -467,6 +520,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           description['type'] as String,
         ),
       );
+      _sdpStage = description['type'] == 'offer'
+          ? 'offer accepted'
+          : 'answer accepted';
       if (description['type'] == 'offer') {
         _updatingLocalDescription = true;
         final answer = await _peer!.createAnswer();
@@ -475,6 +531,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       }
       for (final candidate in _earlyCandidates.toList()) {
         await _peer!.addCandidate(candidate);
+        _remoteCandidates++;
       }
       _earlyCandidates.clear();
     } else if (message['type'] == 'candidate') {
@@ -488,6 +545,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         if (_earlyCandidates.length < 64) _earlyCandidates.add(parsed);
       } else {
         await _peer!.addCandidate(parsed);
+        _remoteCandidates++;
       }
     }
   }
@@ -513,7 +571,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           !_inputReady.isCompleted) {
         _inputReady.complete();
       }
-      if (state == RTCDataChannelState.RTCDataChannelClosed && !_closed) {
+      if (reliable &&
+          state == RTCDataChannelState.RTCDataChannelClosed &&
+          !_closed) {
         _interruptions++;
         onStatus('Remote control channel closed.');
       }
@@ -540,15 +600,16 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           if (decoded['serverApplyMs'] is num) {
             _serverApplyMs = (decoded['serverApplyMs'] as num).toDouble();
           }
+        } else if (decoded['type'] == 'screen-share-started' && _authorized) {
+          _screenSourceApproved = true;
+          _screenStatus.value = 'Waiting for the first desktop frame…';
+          _waitForScreen('No video frames arrived from Windows');
+          unawaited(_attachScreen());
         } else if (decoded['type'] == 'screen-share-stopped' && _authorized) {
-          _screenRenderer?.srcObject = null;
-          _screenShareActive.value = false;
-          onStatus('Desktop sharing stopped.');
+          _resetScreen('Request live screen');
         } else if (decoded['type'] == 'screen-share-unavailable' &&
             _authorized) {
-          onStatus(
-            'Desktop sharing was cancelled or could not start on Windows.',
-          );
+          _resetScreen('Windows could not start capture · retry');
         } else if (decoded['type'] == 'power-result') {
           final id = decoded['requestId'];
           if (id is String && decoded['status'] is String) {
@@ -611,7 +672,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
   }
 
-  String _phonePublicKeyFromStored() => device.phonePublicKey!;
+  String _phonePublicKeyFromStored() => device.effectivePhonePublicKey;
 
   String _fingerprint(String sdp) {
     final values = RegExp(
@@ -702,7 +763,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     if (!connected) return false;
     final payload = jsonEncode({'v': 1, 'type': type, ...fields});
     if (type == 'move') {
-      final channel = _motion;
+      final motion = _motion;
+      final channel = motion?.state == RTCDataChannelState.RTCDataChannelOpen
+          ? motion
+          : _input;
+      if (identical(channel, _input) && _reliableQueue != 0) return false;
       if (channel?.state != RTCDataChannelState.RTCDataChannelOpen ||
           (channel?.bufferedAmount ?? 2048) >= 1024) {
         return false;
@@ -712,15 +777,19 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       if (dx is! int || dy is! int || dx.abs() > 512 || dy.abs() > 512) {
         return false;
       }
-      unawaited(channel!.send(RTCDataChannelMessage(payload)));
+      unawaited(
+        channel!.send(RTCDataChannelMessage(payload)).catchError((Object _) {}),
+      );
       return true;
     }
     if (_reliableQueue >= 128) return false;
     _reliableQueue++;
-    _reliableWork = _reliableWork.then((_) async {
+    _reliableWork = _reliableWork.catchError((Object _) {}).then((_) async {
       try {
         if (_input?.state != RTCDataChannelState.RTCDataChannelOpen) return;
         await _input!.send(RTCDataChannelMessage(payload));
+      } catch (_) {
+        // A closing channel must not poison the serialized send queue.
       } finally {
         _reliableQueue--;
       }
@@ -728,11 +797,137 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return true;
   }
 
-  @override
-  bool requestScreenShare() => send('screen-share-request');
+  Future<void> _sampleVideo() async {
+    if (_samplingVideo || _closed) return;
+    final peer = _peer;
+    if (peer == null) return;
+    _samplingVideo = true;
+    final generation = _screenGeneration;
+    try {
+      final reports = await peer.getStats();
+      if (_closed || generation != _screenGeneration) return;
+      final video = reports
+          .where(
+            (report) =>
+                report.type == 'inbound-rtp' &&
+                (report.values['kind'] ?? report.values['mediaType']) ==
+                    'video',
+          )
+          .firstOrNull;
+      if (video == null) return;
+      final codec = reports
+          .where((report) => report.id == video.values['codecId'])
+          .firstOrNull
+          ?.values['mimeType'];
+      _videoStats = {
+        for (final key in [
+          'framesReceived',
+          'framesDecoded',
+          'framesDropped',
+          'bytesReceived',
+          'framesPerSecond',
+        ])
+          if (video.values[key] is num) key: video.values[key],
+        if (codec is String &&
+            RegExp(r'^video/[a-zA-Z0-9.-]{1,24}$').hasMatch(codec))
+          'codec': codec,
+      };
+      final frames =
+          (video.values['framesDecoded'] ?? video.values['framesReceived']);
+      if (_screenSourceApproved &&
+          !_screenShareActive.value &&
+          frames is num &&
+          frames > 0 &&
+          _screenRenderer?.srcObject != null) {
+        _screenDeadline?.cancel();
+        _screenShareActive.value = true;
+        _screenStatus.value = 'Live desktop';
+        _firstFrameMs ??= _screenStart.elapsedMilliseconds;
+      }
+    } catch (_) {
+      // Optional statistics must never interrupt the authorized peer.
+    } finally {
+      _samplingVideo = false;
+    }
+  }
+
+  Future<void> _attachScreen() async {
+    final track = _remoteScreenTrack;
+    final renderer = _screenRenderer;
+    if (_closed ||
+        !_authorized ||
+        !_screenSourceApproved ||
+        track == null ||
+        renderer == null ||
+        renderer.srcObject != null) {
+      return;
+    }
+    final generation = ++_screenGeneration;
+    try {
+      var stream = _remoteScreenStream;
+      if (stream == null) {
+        stream = await createLocalMediaStream('remotelink-desktop');
+        if (_closed || generation != _screenGeneration) {
+          await stream.dispose();
+          return;
+        }
+        await _ownedScreenStream?.dispose();
+        _ownedScreenStream = stream;
+        await stream.addTrack(track);
+      }
+      if (_closed || generation != _screenGeneration) return;
+      await renderer.setSrcObject(stream: stream, trackId: track.id);
+    } catch (_) {
+      if (!_closed && generation == _screenGeneration) {
+        send('screen-share-stop');
+        _resetScreen('Could not attach the desktop video track · retry');
+      }
+    }
+  }
+
+  void _waitForScreen(
+    String failure, {
+    Duration timeout = const Duration(seconds: 25),
+  }) {
+    _screenDeadline?.cancel();
+    _screenDeadline = Timer(timeout, () {
+      if (_closed) return;
+      send('screen-share-stop');
+      _resetScreen('$failure · retry');
+    });
+  }
+
+  void _resetScreen(String status) {
+    _screenGeneration++;
+    _screenDeadline?.cancel();
+    _screenSourceApproved = false;
+    _screenRenderer?.srcObject = null;
+    _screenShareActive.value = false;
+    _screenStatus.value = status;
+  }
 
   @override
-  bool stopScreenShare() => send('screen-share-stop');
+  bool requestScreenShare() {
+    if (!send('screen-share-request')) return false;
+    _firstFrameMs = null;
+    _videoStats = {};
+    _screenStart
+      ..reset()
+      ..start();
+    _screenStatus.value = 'Approve screen sharing on Windows…';
+    _waitForScreen(
+      'Windows did not start screen sharing',
+      timeout: const Duration(minutes: 2),
+    );
+    return true;
+  }
+
+  @override
+  bool stopScreenShare() {
+    if (!send('screen-share-stop')) return false;
+    _resetScreen('Request live screen');
+    return true;
+  }
 
   Future<String?> _selectedPath() async {
     final peer = _peer;
@@ -764,6 +959,12 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
+    _screenDeadline?.cancel();
+    _screenGeneration++;
+    if (!_ready.isCompleted) {
+      _ready.completeError(StateError('Remote session closed.'));
+    }
+    _http.close(force: true);
     await _signalSubscription?.cancel();
     await _signal?.close();
     await _input?.close();
@@ -772,14 +973,13 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _screenRenderer?.srcObject = null;
     await _screenRenderer?.dispose();
     _screenRenderer = null;
+    await _ownedScreenStream?.dispose();
+    await _peer?.dispose();
     _screenShareActive.dispose();
+    _screenStatus.dispose();
     for (final result in _pendingPowerResults.values) {
       if (!result.isCompleted) result.complete(false);
     }
     _pendingPowerResults.clear();
-    _http.close(force: true);
-    if (!_ready.isCompleted) {
-      _ready.completeError(StateError('Remote session closed.'));
-    }
   }
 }

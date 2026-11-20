@@ -40,3 +40,7 @@ flutter build apk --release --split-per-abi
 ```
 
 The current release build uses the development signing key and is not ready for public distribution. The generated APK is ignored by Git.
+
+## Product milestones
+
+The [current readiness audit](CURRENT_PRODUCT_READINESS.md) records what has been observed on hardware and what still needs testing. See the [milestone gates](PRODUCT_READINESS.md), [connection lifecycle](CONNECTION_LIFECYCLE.md), and [deployment guide](DEPLOYMENT_GUIDE.md) for the route changes and the private staging check.

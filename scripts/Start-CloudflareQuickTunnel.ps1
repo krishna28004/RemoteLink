@@ -26,11 +26,24 @@ $TrayExecutable = [IO.Path]::GetFullPath($TrayExecutable)
 if (!(Test-Path -LiteralPath $TrayExecutable -PathType Leaf)) {
     throw "The RemoteLink tray package is missing: $TrayExecutable`nBuild it with: .\scripts\Build-Tray.ps1 -Output artifacts\tray-cloudflare"
 }
-if (!(Test-Path -LiteralPath (Join-Path $repository 'artifacts\tray-cloudflare\companion\RemoteLink.Companion.dll'))) {
-    throw 'The tray package has no bundled Windows companion. Rebuild it with scripts\Build-Tray.ps1 -Output artifacts\tray-cloudflare.'
+if (!(Test-Path -LiteralPath (Join-Path (Split-Path -Parent $TrayExecutable) 'companion\RemoteLink.Companion.dll'))) {
+    throw 'The selected tray package has no bundled Windows companion. Rebuild that package before starting the tunnel.'
 }
-if (Get-Process -Name 'RemoteLink.Tray' -ErrorAction SilentlyContinue) {
-    throw 'Exit the existing RemoteLink tray first so this tunnel can start the tray with the correct public address.'
+$existingTray = @(Get-Process -Name 'RemoteLink.Tray' -ErrorAction SilentlyContinue)
+if ($existingTray.Count) {
+    Write-Host 'Stopping the previous RemoteLink tray before opening the tunnel…' -ForegroundColor Yellow
+    foreach ($process in $existingTray) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 500
+}
+$staleControllerTunnels = @(Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match '--url\s+http://127\.0\.0\.1:5080(\s|$)' })
+foreach ($process in $staleControllerTunnels) {
+    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($staleControllerTunnels.Count) {
+    Write-Host "Stopped $($staleControllerTunnels.Count) previous controller tunnel process(es)." -ForegroundColor Yellow
 }
 
 $stdout = Join-Path $env:TEMP ('remotelink-cloudflared-' + [guid]::NewGuid().ToString('N') + '.out.log')

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'core/connection_policy.dart';
 import 'core/device_identity.dart';
 import 'core/lan_client.dart';
 import 'core/pairing_link.dart';
@@ -63,6 +65,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   String? _selectedPcId;
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
+  final _retryJitter = Random();
   double _sensitivity = 1;
   int _connectionGeneration = 0;
 
@@ -216,11 +219,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           });
         }
         remembered = true;
-      } catch (error) {
+      } catch (_) {
         if (mounted) {
           setState(
             () => _status =
-                'Pairing approved, but this PC could not be saved securely: $error',
+                'Pairing approved, but this PC could not be saved securely.',
           );
         }
       }
@@ -242,7 +245,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
               ? (link.trustedCertificatePem != null
                     ? 'The PC certificate did not match this QR. Restart the latest RemoteLink tray on Windows and scan a fresh pairing QR.'
                     : 'Secure certificate validation failed. Check the PC address and scan a fresh pairing QR.')
-              : 'Connection failed: $error';
+              : 'Could not pair. Check that the PC is awake and use its current QR.';
         });
       }
     } finally {
@@ -254,6 +257,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     TrustedPc device, {
     bool automatic = false,
     bool refresh = false,
+    bool preferScreenView = false,
   }) async {
     if (_busy || (_connected && !refresh)) return;
     final generation = ++_connectionGeneration;
@@ -293,7 +297,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           ..showSnackBar(SnackBar(content: Text(message)));
         return;
       }
-      final disconnected = _looksDisconnected(message);
+      final disconnected = !_busy && _looksDisconnected(message);
       setState(() {
         if (disconnected) _connected = false;
         _status = disconnected && _autoReconnectEnabled
@@ -303,75 +307,114 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       if (disconnected) _scheduleReconnect(device);
     }
 
-    final RemoteLinkInputClient client =
-        device.remoteOrigin != null &&
-            device.remotePcId != null &&
-            device.remotePcKey != null
-        ? RemoteLinkRemoteClient(device, onStatus: onStatus)
-        : RemoteLinkLanClient(link, onStatus: onStatus);
+    final routes = connectionRoutes(
+      origin,
+      hasPrivateCertificate: device.certificatePem?.isNotEmpty == true,
+      hasRemoteIdentity: _canUseRemote(device),
+      preferScreenView: preferScreenView,
+    );
+    final routeTimer = Stopwatch()..start();
     try {
-      if (previous != null) await previous.close();
+      await previous?.close();
       if (!mounted) return;
-      _client = client;
-      if (client is RemoteLinkRemoteClient) {
-        try {
-          await client.connect();
-        } on SocketException {
-          await client.close();
-          await _connectLanFallback(device, link, onStatus);
-        } on TimeoutException {
-          await client.close();
-          await _connectLanFallback(device, link, onStatus);
-        } on HttpException {
-          await client.close();
-          await _connectLanFallback(device, link, onStatus);
+      Object? lastError;
+      for (final route in routes) {
+        int? authenticationMs;
+        int? sessionMs;
+        final routeStarted = routeTimer.elapsedMilliseconds;
+        final remote = route == ConnectionRoute.remote;
+        var routeActive = true;
+        void onRouteStatus(String message) {
+          if (routeActive) onStatus(message);
         }
-      } else if (client is RemoteLinkLanClient) {
-        await client.authenticateDevice(
-          id: device.id,
-          signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
-            device.privateScalarHex,
-            '${device.id}:$nonce',
-          ),
+
+        final client = remote
+            ? RemoteLinkRemoteClient(device, onStatus: onRouteStatus)
+            : RemoteLinkLanClient(link, onStatus: onRouteStatus);
+        _client = client;
+        setState(
+          () => _status = switch (route) {
+            ConnectionRoute.local => 'Connecting on your Wi-Fi…',
+            ConnectionRoute.remote => 'Connecting over the internet…',
+            ConnectionRoute.savedController => 'Connecting to your saved PC…',
+          },
         );
-        await client.connect();
-      }
-      if (_client?.connected != true) {
-        throw const SocketException(
-          'The control session closed during connection.',
-        );
-      }
-      if (mounted) {
-        setState(() {
-          _connected = true;
-          _selectedPcId = device.id;
-          _status = 'Connected to ${device.name}.';
-        });
-        _reconnectAttempt = 0;
-        unawaited(_trustedPcStore.select(device.id));
-      }
-    } catch (error) {
-      await (_client ?? client).close();
-      final errorText = error.toString();
-      final unauthorized =
-          error is HttpException && error.message.contains('401');
-      if (mounted) {
-        setState(() {
+        try {
+          Future<void> establish() async {
+            if (client is RemoteLinkRemoteClient) {
+              await client.connect();
+            } else if (client is RemoteLinkLanClient) {
+              await client.authenticateDevice(
+                id: device.id,
+                signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
+                  device.privateScalarHex,
+                  '${device.id}:$nonce',
+                ),
+              );
+              authenticationMs = routeTimer.elapsedMilliseconds - routeStarted;
+              await client.connect();
+              sessionMs = routeTimer.elapsedMilliseconds - routeStarted;
+            }
+          }
+
+          final deadline = switch (route) {
+            ConnectionRoute.local => const Duration(seconds: 5),
+            ConnectionRoute.remote => const Duration(seconds: 40),
+            ConnectionRoute.savedController => const Duration(seconds: 15),
+          };
+          await establish().timeout(deadline);
+          if (!client.connected) throw const SocketException('Session closed.');
+          if (!mounted) return;
+          final elapsed = routeTimer.elapsedMilliseconds;
+          if (client is RemoteLinkLanClient) {
+            client.savedConnectionMs = elapsed;
+            client.savedAuthenticationMs = authenticationMs;
+            client.savedSessionMs = sessionMs;
+            final statusCode = connectionHttpStatus(lastError ?? '');
+            if (lastError != null && routes.first == ConnectionRoute.remote) {
+              client.remoteFailure = statusCode == null
+                  ? lastError.runtimeType.toString()
+                  : 'HTTP $statusCode';
+            }
+          } else if (client is RemoteLinkRemoteClient) {
+            client.savedConnectionMs = elapsed;
+          }
+          setState(() {
+            _connected = true;
+            _selectedPcId = device.id;
+            _status = 'Connected to ${device.name}.';
+          });
+          _reconnectAttempt = 0;
+          unawaited(_trustedPcStore.select(device.id));
+          return;
+        } catch (error) {
+          routeActive = false;
+          await client.close();
           _client = null;
-          _status = unauthorized
-              ? 'Approval was rejected. Check this phone in Approved Devices on Windows.'
-              : errorText.contains('423')
-              ? '${device.name} is paused. Resume RemoteLink on Windows and try again.'
-              : 'Could not connect to ${device.name}: $error';
-        });
+          if (!mounted) return;
+          lastError = error;
+          if (stopConnectionFallback(route, error)) break;
+        }
       }
-      if (!unauthorized && !errorText.contains('423')) {
-        _scheduleReconnect(device);
-      }
+      final code = connectionHttpStatus(lastError ?? '');
+      setState(() {
+        _status = switch (code) {
+          401 => 'This phone could not be approved. Check Approved Devices on Windows.',
+          423 => '${device.name} is paused. Resume RemoteLink on Windows.',
+          _ =>
+            'Could not reach ${device.name}. Check that the PC is awake and RemoteLink is running.',
+        };
+      });
+      if (code != 401 && code != 423) _scheduleReconnect(device);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  bool _canUseRemote(TrustedPc device) =>
+      device.remoteOrigin != null &&
+      device.remotePcId != null &&
+      device.remotePcKey != null;
 
   bool _looksDisconnected(String message) =>
       message.contains('stopped responding') ||
@@ -389,17 +432,26 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       return;
     }
     if (_reconnectTimer?.isActive == true) return;
-    const delays = [2, 4, 8, 15, 30];
-    final seconds = immediate
-        ? 0
-        : delays[_reconnectAttempt.clamp(0, delays.length - 1).toInt()];
-    if (!immediate && _reconnectAttempt < delays.length - 1) {
-      _reconnectAttempt++;
+    final delay = immediate
+        ? Duration.zero
+        : reconnectDelay(_reconnectAttempt, _retryJitter.nextDouble());
+    if (delay == null) {
+      if (mounted) {
+        setState(
+          () =>
+              _status = 'Could not reconnect. Tap your saved PC to try again.',
+        );
+      }
+      return;
     }
-    if (mounted && seconds > 0) {
-      setState(() => _status = 'PC unavailable · retrying in ${seconds}s');
+    if (!immediate) _reconnectAttempt++;
+    if (mounted && delay > Duration.zero) {
+      setState(
+        () => _status =
+            'Connection lost · retrying in ${(delay.inMilliseconds / 1000).ceil()}s',
+      );
     }
-    _reconnectTimer = Timer(Duration(seconds: seconds), () async {
+    _reconnectTimer = Timer(delay, () async {
       _reconnectTimer = null;
       if (!mounted || !_autoReconnectEnabled || _connected) return;
       if (_busy) {
@@ -408,29 +460,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       }
       await _connectTrusted(device, automatic: true);
     });
-  }
-
-  Future<void> _connectLanFallback(
-    TrustedPc device,
-    PairingLink link,
-    void Function(String) onStatus,
-  ) async {
-    onStatus('Remote connection unavailable; trying the saved LAN connection…');
-    final lan = RemoteLinkLanClient(link, onStatus: onStatus);
-    _client = lan;
-    try {
-      await lan.authenticateDevice(
-        id: device.id,
-        signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
-          device.privateScalarHex,
-          '${device.id}:$nonce',
-        ),
-      );
-      await lan.connect();
-    } catch (_) {
-      await lan.close();
-      rethrow;
-    }
   }
 
   Future<void> _forget(TrustedPc device) async {
@@ -539,6 +568,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     final device = _selectedPc;
     if (device == null || _busy) return;
     unawaited(_connectTrusted(device, refresh: true));
+  }
+
+  void _connectForScreenView() {
+    final device = _selectedPc;
+    if (device == null || _busy || !_canUseRemote(device)) return;
+    unawaited(_connectTrusted(device, refresh: true, preferScreenView: true));
   }
 
   Future<void> _openDetails() async {
@@ -818,6 +853,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                   pcName: _selectedPc?.name ?? 'Paired PC',
                   sensitivity: _sensitivity,
                   onPower: _openPowerMenu,
+                  onConnectVideo:
+                      _selectedPc != null && _canUseRemote(_selectedPc!)
+                      ? _connectForScreenView
+                      : null,
                   onLeftClick: () => _send('click', {'button': 'left'}),
                   onRightClick: () => _send('click', {'button': 'right'}),
                   onKeyboard: _openKeyboard,

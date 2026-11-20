@@ -32,7 +32,7 @@ function disconnect(text) {
 }
 
 function showControlsWhenReady() {
-  if (lifetime.signal.aborted || !pcReady || motion?.readyState !== "open") return;
+  if (lifetime.signal.aborted || !pcReady || input?.readyState !== "open") return;
   controls.hidden = false;
   status.textContent = "Connected";
 }
@@ -68,7 +68,9 @@ async function connect() {
     onMotionChannel(channel) {
       motion = channel;
       channel.addEventListener("close", () => {
-        if (!lifetime.signal.aborted) disconnect("Pointer channel closed. Open a fresh pairing link.");
+        if (motion === channel) motion = undefined;
+        // Movement can fall back to the reliable channel; do not end the
+        // authenticated control session when the optional channel closes.
       });
       showControlsWhenReady();
     },
@@ -277,7 +279,9 @@ function flush(now) {
   const dx = clamp(pendingX);
   const dy = clamp(pendingY);
   pendingX = pendingY = 0;
-  if (dx || dy) sendPointerMove(motion, dx, dy);
+  if (dx || dy) {
+    if (!sendPointerMove(motion, dx, dy)) send("move", { dx, dy });
+  }
 }
 
 pad.addEventListener("pointerdown", event => {

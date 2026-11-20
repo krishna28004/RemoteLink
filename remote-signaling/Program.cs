@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
@@ -48,9 +49,10 @@ app.Use(async (context, next) =>
     context.Response.Headers.CacheControl = "no-store";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    string signalOrigin = (browserUri.Scheme == "https" ? "wss://" : "ws://") + browserUri.Authority;
     context.Response.Headers.ContentSecurityPolicy =
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; " +
-        "connect-src 'self' " + (browserUri.Scheme == "https" ? "wss://" : "ws://") + browserUri.Authority;
+        "connect-src 'self' " + signalOrigin;
     if (desktopPilot && context.Request.Headers.Origin.ToString() == desktopOrigin &&
         context.Request.Path.StartsWithSegments("/v1/rooms"))
     {
@@ -70,7 +72,38 @@ app.UseRateLimiter();
 app.UseWebSockets();
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+app.MapGet("/health", () => Results.Ok(new { status = "ready", turnConfigured = turnHost is not null }));
+// Record only rejected endpoint categories; never headers, bodies, IDs or secrets.
+app.Use(async (context, next) =>
+{
+    await next(context);
+    if (context.Response.StatusCode is not (401 or 403)) return;
+    string path = context.Request.Path.Value ?? "";
+    string stage = path.EndsWith("/challenge") ? "identity-challenge" :
+        path.EndsWith("/complete") ? "identity-proof" :
+        path.EndsWith("/join") ? "room-join" :
+        path.EndsWith("/ice") ? "ice-config" :
+        path.EndsWith("/signal-ticket") ? "signal-ticket" :
+        path.EndsWith("/signal") ? "signal-socket" : "other";
+    try
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RemoteLink", "diagnostics");
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "signaling-auth.jsonl");
+        lock (rooms)
+        {
+            if (File.Exists(file) && new FileInfo(file).Length >= 128 * 1024)
+                File.Move(file, file + ".previous", overwrite: true);
+            File.AppendAllText(file, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                timestamp = DateTimeOffset.UtcNow, stage, status = context.Response.StatusCode,
+                originCategory = stage != "signal-socket" ? null : OriginCategory(context, browserOrigin, desktopOrigin)
+            }) + Environment.NewLine);
+        }
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+});
 app.MapPost("/v1/devices/pc/challenge", (IdentityRequest body) =>
 {
     var result = deviceRegistry.BeginPc(body.DeviceId ?? "", body.PublicKey ?? "");
@@ -216,8 +249,7 @@ app.MapPost("/v1/rooms/{id}/signal-ticket", (string id, HttpContext http) => App
 app.MapGet("/v1/rooms/{id}/signal", async (string id, HttpContext http) =>
 {
     if (!http.WebSockets.IsWebSocketRequest) { http.Response.StatusCode = 400; return; }
-    if (http.Request.Headers.TryGetValue("Origin", out var origin) && origin.ToString() != browserOrigin &&
-        !(desktopPilot && origin.ToString() == desktopOrigin))
+    if (!SignalOriginAllowed(http, browserOrigin, desktopOrigin, desktopPilot))
     {
         http.Response.StatusCode = 403;
         return;
@@ -232,6 +264,35 @@ app.MapGet("/v1/rooms/{id}/signal", async (string id, HttpContext http) =>
     }
     await SignalSocket.Run(http, connection.Room, connection.Role);
 });
+
+// Native clients omit Origin and still require a one-use room ticket. Browser
+// origins are compared with explicit configuration and the WebView2 origin.
+static bool SignalOriginAllowed(HttpContext http, string browserOrigin, string desktopOrigin, bool desktopPilot)
+{
+    var origin = http.Request.Headers.Origin;
+    if (origin.Count == 0) return true;
+    if (origin.Count != 1) return false;
+    string value = origin.ToString();
+    return string.Equals(value, browserOrigin, StringComparison.OrdinalIgnoreCase) ||
+        desktopPilot && string.Equals(value, desktopOrigin, StringComparison.OrdinalIgnoreCase);
+}
+
+static string OriginCategory(HttpContext http, string browserOrigin, string desktopOrigin)
+{
+    var origin = http.Request.Headers.Origin;
+    if (origin.Count == 0) return "missing";
+    if (origin.Count != 1) return "multiple";
+    string value = origin.ToString();
+    if (value == "null") return "null";
+    if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) ||
+        parsed.UserInfo.Length != 0 || parsed.AbsolutePath != "/" ||
+        parsed.Query.Length != 0 || parsed.Fragment.Length != 0 ||
+        parsed.Scheme is not ("http" or "https")) return "malformed";
+    if (string.Equals(value, browserOrigin, StringComparison.OrdinalIgnoreCase)) return "configured";
+    if (string.Equals(value, desktopOrigin, StringComparison.OrdinalIgnoreCase)) return "desktop";
+    return "other";
+}
+
 app.Run();
 
 static IResult RegistryResponse(RegistryResult result) => result.Status switch

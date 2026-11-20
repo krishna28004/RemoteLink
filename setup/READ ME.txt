@@ -1,17 +1,9 @@
-RemoteLink development setup
+RemoteLink preview setup
 
-On Windows, double-click Start RemoteLink.cmd in this folder. Keep the black
-window open while using RemoteLink. Open the RemoteLink tray icon near the
-clock, choose Pair Device, and approve your phone after it scans the QR.
+1. Install RemoteLink Android.apk over the existing app. Keep your app data.
+2. Exit any older RemoteLink window and tray app on Windows. Open Start RemoteLink.cmd and leave its window running.
+3. Open your saved PC on the phone. If the launcher started a new temporary address, scan the current Pair Device QR in the Windows tray and approve the phone.
+4. For optional video, tap Connect for screen view if shown. When Request live screen appears, tap it. On Windows, click Share this PC screen and choose a display or window.
+5. The phone shows Live desktop after the first video frame. Stop sharing from either device when finished.
 
-On Android, install RemoteLink Android.apk over the existing app. Open the app
-and select your saved PC. Scan a fresh QR if the temporary tunnel address has
-changed since the last setup.
-
-For desktop viewing, connect through WebRTC, request a live screen in the
-phone app, then approve and choose a screen on Windows. The Windows PC must
-remain awake. The temporary tunnel changes address after it restarts.
-
-This folder is the only place you need to open for the current pilot. It is
-still a development setup. A permanent internet service and TURN relay are
-needed for reliable use across networks.
+For the first video test, put both devices on the same Wi-Fi. Keep Windows awake and signed in. The temporary pilot can need a fresh QR after restart because its addresses change.

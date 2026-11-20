@@ -48,6 +48,11 @@ class PairingLink {
         'The PC pairing QR is malformed. Show a fresh QR.',
       );
     }
+    if (fragment.containsKey('room') || fragment.containsKey('invite')) {
+      throw const FormatException(
+        'That is a browser view link, not a pairing QR. In the Windows tray choose Pair Device and scan the QR shown there.',
+      );
+    }
     if (fragment.keys.any(
       (key) => !const {'pair', 'ca', 'remote', 'pcid', 'pc'}.contains(key),
     )) {

@@ -13,8 +13,12 @@ internal sealed class ConnectionMailbox(TimeProvider? timeProvider = null)
         lock (gate)
         {
             Clean();
-            var existing = requests.Values.FirstOrDefault(item => item.PcId == pcId && item.PhoneId == phoneId);
+            var existing = requests.Values.FirstOrDefault(item => item.PcId == pcId && item.PhoneId == phoneId && item.RoomId is null);
             if (existing is not null) return existing;
+            // A completed request contains a single-use invitation; never reuse it on reconnect.
+            foreach (var old in requests.Where(entry => entry.Value.PcId == pcId &&
+                entry.Value.PhoneId == phoneId).Select(entry => entry.Key).ToArray())
+                requests.Remove(old);
             if (requests.Count >= 256) return null;
             var request = new Request(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
                 pcId, phoneId, clock.GetUtcNow().AddMinutes(2));

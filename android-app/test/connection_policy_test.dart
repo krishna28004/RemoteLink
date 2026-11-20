@@ -1,0 +1,71 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:remotelink_android/core/connection_policy.dart';
+
+void main() {
+  test('certificate-pinned private route wins for ordinary control', () {
+    expect(
+      connectionRoutes(
+        Uri.parse('https://192.168.1.4:5078'),
+        hasPrivateCertificate: true,
+        hasRemoteIdentity: true,
+        preferScreenView: false,
+      ),
+      [ConnectionRoute.local, ConnectionRoute.remote],
+    );
+  });
+
+  test('video requests and public controllers prefer WebRTC', () {
+    expect(
+      connectionRoutes(
+        Uri.parse('https://192.168.1.4:5078'),
+        hasPrivateCertificate: true,
+        hasRemoteIdentity: true,
+        preferScreenView: true,
+      ),
+      [ConnectionRoute.remote, ConnectionRoute.local],
+    );
+    expect(
+      connectionRoutes(
+        Uri.parse('https://controller.example'),
+        hasPrivateCertificate: true,
+        hasRemoteIdentity: true,
+        preferScreenView: false,
+      ),
+      [ConnectionRoute.remote, ConnectionRoute.savedController],
+    );
+  });
+
+  test('existing LAN-only entries still connect locally', () {
+    expect(
+      connectionRoutes(
+        Uri.parse('https://10.1.2.3'),
+        hasPrivateCertificate: true,
+        hasRemoteIdentity: false,
+        preferScreenView: false,
+      ),
+      [ConnectionRoute.local],
+    );
+  });
+
+  test('retry is jittered, bounded and finite', () {
+    expect(reconnectDelay(0, 0), const Duration(milliseconds: 1600));
+    expect(reconnectDelay(0, 1), const Duration(milliseconds: 2400));
+    expect(reconnectDelay(4, 1), const Duration(seconds: 30));
+    expect(reconnectDelay(5, .5), isNull);
+  });
+
+  test('local rejection or pause stops fallback', () {
+    final rejected = HttpException('/api/v1/device/session returned 401.');
+    expect(stopConnectionFallback(ConnectionRoute.local, rejected), isTrue);
+    expect(stopConnectionFallback(ConnectionRoute.remote, rejected), isFalse);
+    expect(
+      stopConnectionFallback(
+        ConnectionRoute.remote,
+        HttpException('/v1/connections/id returned HTTP 423.'),
+      ),
+      isTrue,
+    );
+  });
+}

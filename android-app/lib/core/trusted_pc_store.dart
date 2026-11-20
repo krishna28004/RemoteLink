@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'device_identity.dart';
+
 class TrustedPc {
   const TrustedPc({
     required this.id,
@@ -24,6 +26,22 @@ class TrustedPc {
   final String? remotePcId;
   final String? remotePcKey;
   final String? phonePublicKey;
+
+  /// Older records may not have persisted [phonePublicKey]. Recover it from
+  /// the saved private scalar so the phone can still authenticate remotely.
+  String get effectivePhonePublicKey {
+    final saved = phonePublicKey;
+    if (saved != null && saved.isNotEmpty) return saved;
+    return PhoneDeviceIdentity.publicKeyFor(privateScalarHex);
+  }
+
+  Map<String, String> phoneChallengeBody() {
+    final pcId = remotePcId;
+    if (pcId == null || pcId.isEmpty) {
+      throw StateError('Saved phone identity is incomplete.');
+    }
+    return {'pcId': pcId, 'deviceId': id, 'publicKey': effectivePhonePublicKey};
+  }
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -84,10 +102,8 @@ class TrustedPcStore {
 
   Future<String?> lastSelectedId() => _storage.read(key: _lastSelectedKey);
 
-  Future<void> select(String id) => _storage.write(
-    key: _lastSelectedKey,
-    value: id,
-  );
+  Future<void> select(String id) =>
+      _storage.write(key: _lastSelectedKey, value: id);
 
   Future<void> forget(String id) async {
     final devices = await load();

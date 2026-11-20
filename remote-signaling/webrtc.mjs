@@ -4,7 +4,8 @@ const MAX_BUFFERED_MOTION_BYTES = 1024;
 
 export async function openControlPeer({
   origin, roomId, token, role, signal, relayOnly = false, onChannel, onMotionChannel,
-  onState = () => {},
+  onState = () => {}, onStage = () => {}, onFailure = () => {},
+  prepareAnswer = () => {}, fixedMedia = false,
 }) {
   if (role !== "phone" && role !== "host") throw new Error("Invalid peer role.");
   if (!/^[a-f0-9]{32}$/i.test(roomId)) throw new Error("Invalid room ID.");
@@ -24,12 +25,15 @@ export async function openControlPeer({
     if (!result.ok) throw new Error("Signaling request failed (" + result.status + ").");
     return result.json();
   };
+  onStage("loading-ice");
   const [{ iceServers }, { ticket }] = await Promise.all([request("/ice"), request("/signal-ticket", "POST")]);
   const peer = new RTCPeerConnection({ iceServers, iceTransportPolicy: relayOnly ? "relay" : "all" });
   const address = new URL(roomPath + "/signal", base);
   address.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+  onStage("opening-signaling");
   const socket = new WebSocket(address, ["remotelink.signal.v1", "ticket." + ticket]);
   let closed = false;
+  let established = false;
   let dataChannel;
   let motionChannel;
   let descriptionSent = false;
@@ -40,7 +44,7 @@ export async function openControlPeer({
 
   const send = message => socket.send(JSON.stringify(message));
   const sendCandidate = candidate => {
-    if (candidatesSent >= 64) return;
+    if (socket.readyState !== WebSocket.OPEN || candidatesSent >= 64) return;
     send({ type: "candidate", candidate });
     candidatesSent++;
   };
@@ -62,10 +66,12 @@ export async function openControlPeer({
     peer.close();
     socket.close();
   };
-  const abort = () => close();
-  const setupExpired = () => close();
+  const abort = () => fail(new Error("WebRTC setup cancelled."), "cancelled");
+  const setupExpired = () => fail(new Error("WebRTC setup timed out."), "setup-timeout");
   const ready = Promise.withResolvers();
-  const fail = error => {
+  const fail = (error, reason = "peer-operation") => {
+    if (closed) return;
+    onFailure(reason);
     ready.reject(error);
     close();
   };
@@ -85,15 +91,18 @@ export async function openControlPeer({
     catch (error) { fail(error); }
   });
   peer.addEventListener("negotiationneeded", () => {
-    if (role !== "host" || !descriptionSent || closed) return;
+    if (fixedMedia || role !== "host" || !descriptionSent || closed || socket.readyState !== WebSocket.OPEN) return;
     descriptionWork = descriptionWork.then(async () => {
       if (!closed) await sendDescription(await peer.createOffer());
     }).catch(fail);
   });
+  peer.addEventListener("icegatheringstatechange", () => {
+    if (peer.iceGatheringState === "complete") onStage("ice-gathered");
+  });
   peer.addEventListener("connectionstatechange", () => {
     const state = peer.connectionState;
     onState(state);
-    if (state === "failed") fail(new Error("WebRTC connection failed."));
+    if (state === "failed") fail(new Error("WebRTC connection failed."), "peer-failed");
   });
   const attach = channel => {
     if (channel.label === MOTION_CHANNEL) {
@@ -121,17 +130,25 @@ export async function openControlPeer({
       timeout.removeEventListener("abort", setupExpired);
       try {
         onChannel(channel, peer);
+        established = true;
         ready.resolve({ peer, close });
       } catch (error) { fail(error); }
     };
     if (channel.readyState === "open") opened();
     else channel.addEventListener("open", opened, { once: true });
-    channel.addEventListener("close", () => fail(new Error("Control channel closed.")), { once: true });
+    channel.addEventListener("close", () => fail(new Error("Control channel closed."), "control-channel-closed"), { once: true });
   };
   peer.addEventListener("datachannel", ({ channel }) => attach(channel));
-  socket.addEventListener("error", () => fail(new Error("Could not reach WebRTC signaling.")));
-  socket.addEventListener("close", () => fail(new Error("WebRTC signaling closed.")));
+  socket.addEventListener("error", () => {
+    onStage("signaling-error");
+    if (!established) fail(new Error("Could not reach WebRTC signaling."), "signaling-error");
+  });
+  socket.addEventListener("close", () => {
+    onStage("signaling-closed");
+    if (!established) fail(new Error("WebRTC signaling closed."), "signaling-closed");
+  });
   socket.addEventListener("open", async () => {
+    onStage("signaling-open");
     if (role !== "phone") return;
     try {
       attach(peer.createDataChannel(INPUT_CHANNEL));
@@ -148,9 +165,13 @@ export async function openControlPeer({
       if (closed) return;
       const message = JSON.parse(data);
       if (message.type === "description") {
+        onStage(message.description.type === "offer" ? "offer-received" : "answer-received");
         await peer.setRemoteDescription(message.description);
+        onStage("remote-description");
         if (role === "host" && message.description.type === "offer") {
+          prepareAnswer(peer);
           await sendDescription(await peer.createAnswer());
+          onStage("answer-sent");
         }
       } else if (message.type === "candidate") {
         await peer.addIceCandidate(message.candidate);

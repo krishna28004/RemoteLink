@@ -135,6 +135,7 @@ internal sealed class TrayContext : ApplicationContext
                 remoteForm?.Close();
                 remoteForm = new RemotePilotForm(request.Id, request.PhoneId,
                     id => Send("revoke-device " + id));
+                remoteForm.ScreenSharingChanged += UpdateScreenSharing;
                 remoteForm.FormClosed += (_, _) => remoteForm = null;
                 remoteForm.Show();
             }
@@ -522,9 +523,13 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         remoteForm = new RemotePilotForm(revokeLocalPhone: id => Send("revoke-device " + id));
+        remoteForm.ScreenSharingChanged += UpdateScreenSharing;
         remoteForm.FormClosed += (_, _) => remoteForm = null;
         remoteForm.Show();
     }
+
+    private void UpdateScreenSharing(bool active) =>
+        icon.Text = active ? "RemoteLink - screen sharing active" : "RemoteLink";
 
     private void PairDevice()
     {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,6 +22,7 @@ internal sealed class RemotePilotForm : Form
     private const string BridgeUrl = "https://remotelink-pc.invalid/receiver.html";
     private readonly Label status = new() { Dock = DockStyle.Top, Height = 55 };
     private readonly TextBox link = new() { Dock = DockStyle.Top, ReadOnly = true };
+    private readonly Button copyLink = new() { Dock = DockStyle.Top, Text = "Copy connection link" };
     private readonly TextBox confirmation = new() { Dock = DockStyle.Top, MaxLength = 24 };
     private readonly Button enable = new() { Dock = DockStyle.Top, Text = "Confirm phone connection code", Enabled = false };
     private readonly Button revoke = new() { Dock = DockStyle.Top, Text = "Revoke connected phone", Enabled = false };
@@ -32,6 +34,7 @@ internal sealed class RemotePilotForm : Form
     private readonly string dataFolder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "remote-pilot");
     private string startupStage = "form";
+    private string rtcStage = "receiver-start";
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly CancellationTokenSource stopped = new();
     private readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
@@ -56,6 +59,7 @@ internal sealed class RemotePilotForm : Form
     private string? trustedPhoneId;
     private readonly Action<string>? revokeLocalPhone;
     private bool terminated;
+    public event Action<bool>? ScreenSharingChanged;
 
     public RemotePilotForm(string? connectionId = null, string? phoneId = null,
         Action<string>? revokeLocalPhone = null)
@@ -65,11 +69,13 @@ internal sealed class RemotePilotForm : Form
         this.revokeLocalPhone = revokeLocalPhone;
         Text = "RemoteLink remote pilot";
         StartPosition = FormStartPosition.CenterScreen;
-        Width = 600;
-        Height = 310;
+        Width = 640;
+        Height = 560;
+        MinimumSize = new Size(560, 480);
         Controls.Add(revoke);
         Controls.Add(enable);
         Controls.Add(confirmation);
+        Controls.Add(copyLink);
         Controls.Add(link);
         Controls.Add(decline);
         Controls.Add(approve);
@@ -79,6 +85,19 @@ internal sealed class RemotePilotForm : Form
         approve.Click += (_, _) => approval.TrySetResult(true);
         decline.Click += (_, _) => approval.TrySetResult(false);
         enable.Click += async (_, _) => await AuthorizeAsync();
+        copyLink.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(link.Text)) return;
+            try
+            {
+                Clipboard.SetText(link.Text);
+                status.Text = "Connection link copied. Open it in the phone browser within five minutes.";
+            }
+            catch (ExternalException)
+            {
+                status.Text = "Could not copy the link. Select the link and copy it manually.";
+            }
+        };
         revoke.Click += async (_, _) =>
         {
             try
@@ -110,6 +129,7 @@ internal sealed class RemotePilotForm : Form
             Close();
         };
         SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.PowerModeChanged += PowerChanged;
     }
 
     protected override async void OnShown(EventArgs e)
@@ -353,6 +373,38 @@ internal sealed class RemotePilotForm : Form
         catch (ArgumentException) { Stop("Invalid local receiver message."); return; }
         if (frame.Length > 4098) { Stop("Receiver message exceeded the limit."); return; }
         if (frame == "receiver-ready") { receiverReady.TrySetResult(); return; }
+        if (frame.StartsWith("rtc-stage:", StringComparison.Ordinal) && frame[10..] is
+            ("loading-ice" or "opening-signaling" or "signaling-open" or "remote-description" or
+             "offer-received" or "answer-received" or "signaling-error" or "signaling-closed" or
+             "answer-sent" or "ice-gathered" or "capture-track" or "video-source-attached" or
+             "dtls-connected" or "path-direct" or "path-relay" or
+             "peer-new" or "peer-connecting" or "peer-connected" or "peer-disconnected" or
+             "peer-failed" or "peer-closed"))
+        {
+            rtcStage = frame[10..];
+            Log("webrtc", rtcStage);
+            return;
+        }
+        if (frame.StartsWith("rtc-failure:", StringComparison.Ordinal) && frame[12..] is
+            ("cancelled" or "setup-timeout" or "peer-operation" or "peer-failed" or
+             "control-channel-closed" or "signaling-error" or "signaling-closed"))
+        {
+            Log("webrtc", "failure", code: frame[12..]);
+            return;
+        }
+        if (frame == "rtc-setup-failed")
+        {
+            Log("webrtc", "setup-failed", code: rtcStage);
+            Stop(rtcStage switch
+            {
+                "loading-ice" or "opening-signaling" => "Could not open video signaling. Check that the RemoteLink startup window is running.",
+                "signaling-open" => "Windows opened the signaling socket but did not receive the phone offer.",
+                "offer-received" or "remote-description" => "Windows received the phone offer but could not finish applying or answering it.",
+                "signaling-error" or "signaling-closed" => "The signaling socket stopped before the WebRTC link was ready.",
+                _ => "Could not establish the video link. Try both devices on the same Wi-Fi. Some networks require a TURN relay."
+            });
+            return;
+        }
         if (frame.StartsWith("code:", StringComparison.Ordinal) && lease is null && expectedCode is null &&
             Regex.IsMatch(frame[5..], "^[A-F0-9]{4}(-[A-F0-9]{4}){4}$"))
         {
@@ -368,7 +420,12 @@ internal sealed class RemotePilotForm : Form
             VerifyPhone(frame[6..]);
             return;
         }
-        if (frame == "closed") { Stop("The phone disconnected."); return; }
+        if (frame == "closed")
+        {
+            Log("webrtc", "receiver-closed", code: lease is null ? "before-authorization" : "after-authorization");
+            Stop("The WebRTC control channel closed.");
+            return;
+        }
         if (input is null || lease is null || DateTimeOffset.UtcNow >= expires) return;
         if (frame == "screen-share-request")
         {
@@ -378,14 +435,22 @@ internal sealed class RemotePilotForm : Form
             Activate();
             return;
         }
+        if (Regex.IsMatch(frame, "^video-sending:(video/[A-Za-z0-9.-]{1,24}|unknown)$"))
+        {
+            Log("video", "frames-encoded-and-packets-sent", code: frame[14..]);
+            return;
+        }
         if (frame == "screen-share-started")
         {
             status.Text = "Screen is being shared with the approved phone. Select Stop sharing to end it.";
+            Send("""{"v":1,"type":"screen-share-started"}""");
+            ScreenSharingChanged?.Invoke(true);
             return;
         }
         if (frame == "screen-share-stopped")
         {
             status.Text = "Screen sharing stopped.";
+            ScreenSharingChanged?.Invoke(false);
             Send("""{"v":1,"type":"screen-share-stopped"}""");
             return;
         }
@@ -429,6 +494,7 @@ internal sealed class RemotePilotForm : Form
                 Send("""{"v":1,"type":"error","code":"input-unavailable"}""");
                 break;
             case InputResult.Invalid or InputResult.RateLimited:
+                Log("control", "input-rejected", code: result.ToString());
                 Stop("Input stopped after an invalid message or rate limit.");
                 break;
         }
@@ -530,6 +596,7 @@ internal sealed class RemotePilotForm : Form
     {
         if (terminated) return;
         terminated = true;
+        ScreenSharingChanged?.Invoke(false);
         watchdog.Stop();
         sleepStopTimer.Stop();
         pairing.Pause();
@@ -554,9 +621,16 @@ internal sealed class RemotePilotForm : Form
             BeginInvoke(() => Stop("Windows locked. The remote session ended."));
     }
 
+    private void PowerChanged(object sender, PowerModeChangedEventArgs args)
+    {
+        if (args.Mode == PowerModes.Suspend && IsHandleCreated)
+            BeginInvoke(() => Stop("Windows is sleeping. The remote session ended."));
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         SystemEvents.SessionSwitch -= SessionChanged;
+        SystemEvents.PowerModeChanged -= PowerChanged;
         Stop("Disconnected.");
         watchdog.Dispose();
         sleepStopTimer.Dispose();

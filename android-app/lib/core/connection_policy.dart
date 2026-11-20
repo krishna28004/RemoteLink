@@ -1,0 +1,53 @@
+import 'dart:io';
+
+enum ConnectionRoute { local, remote, savedController }
+
+/// Prefer a certificate-pinned private address for ordinary input. A public
+/// saved controller may be a temporary tunnel, so try WebRTC before that route.
+List<ConnectionRoute> connectionRoutes(
+  Uri controller, {
+  required bool hasPrivateCertificate,
+  required bool hasRemoteIdentity,
+  required bool preferScreenView,
+}) {
+  final privateLan = hasPrivateCertificate && _isPrivateAddress(controller);
+  final direct = privateLan
+      ? ConnectionRoute.local
+      : ConnectionRoute.savedController;
+  if (!hasRemoteIdentity) return [direct];
+  return privateLan && !preferScreenView
+      ? [direct, ConnectionRoute.remote]
+      : [ConnectionRoute.remote, direct];
+}
+
+bool _isPrivateAddress(Uri uri) {
+  final address = InternetAddress.tryParse(uri.host);
+  if (address?.type != InternetAddressType.IPv4) return false;
+  final bytes = address!.rawAddress;
+  return bytes[0] == 10 ||
+      (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+      (bytes[0] == 192 && bytes[1] == 168) ||
+      (bytes[0] == 169 && bytes[1] == 254);
+}
+
+Duration? reconnectDelay(int attempt, double jitter) {
+  const seconds = [2, 4, 8, 16, 30];
+  if (attempt >= seconds.length) return null;
+  final delay = seconds[attempt] * (0.8 + jitter * 0.4) * 1000;
+  return Duration(milliseconds: delay.round().clamp(0, 30000));
+}
+
+int? connectionHttpStatus(Object error) {
+  if (error is! HttpException) return null;
+  final match = RegExp(r' returned (?:HTTP )?(\d{3})\b')
+      .firstMatch(error.message);
+  return match == null ? null : int.parse(match.group(1)!);
+}
+
+// The local companion owns approval. A verified rejection there should stop
+// ordinary route switching. Remote registry rejection can also mean the
+// companion has not synced yet. The local route still authenticates separately.
+bool stopConnectionFallback(ConnectionRoute route, Object error) {
+  final status = connectionHttpStatus(error);
+  return status == 423 || (status == 401 && route != ConnectionRoute.remote);
+}

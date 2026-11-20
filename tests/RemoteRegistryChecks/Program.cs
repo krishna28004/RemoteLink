@@ -69,6 +69,11 @@ try
         mailbox.Get(pcId, phoneId, connection.Id)?.Invitation == "invitation" &&
         !mailbox.Complete(pcId, connection.Id, "other-room", "other-invitation"),
         "completed room can be read only by the requesting phone");
+    var retry = mailbox.Create(pcId, phoneId)!;
+    Check(retry.Id != connection.Id && retry.RoomId is null && retry.Invitation is null,
+        "reconnect never reuses a completed single-use invitation");
+    Check(mailbox.Pending(pcId).Length == 1 && mailbox.Create(pcId, phoneId)?.Id == retry.Id,
+        "repeated retry taps reuse only the new pending request");
     clock.Advance(TimeSpan.FromSeconds(31));
     Check(registry.CheckPhone(phoneCredential!, pcId, out online).Status == RegistryStatus.Ok && !online,
         "stale PC presence expires");
