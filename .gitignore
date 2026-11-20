@@ -3,6 +3,7 @@
 node_modules/
 TestResults/
 artifacts/
+setup/*.apk
 .vs/
 .env
 .env.*

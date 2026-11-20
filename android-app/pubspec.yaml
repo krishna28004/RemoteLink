@@ -1,7 +1,7 @@
 name: remotelink_android
 description: RemoteLink native Android controller.
 publish_to: 'none'
-version: 0.2.4+6
+version: 0.2.5+7
 
 environment:
   sdk: ^3.14.0

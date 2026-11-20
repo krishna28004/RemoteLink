@@ -8,7 +8,7 @@ One-time Windows prerequisites:
 
 1. Install the official Windows 64-bit `cloudflared` MSI from [Cloudflare Downloads](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
 2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) so the development tray and signaling service can be built.
-3. In the RemoteLink folder, double-click `scripts/Start-RemoteLinkWebRtcPilot.cmd`. It checks prerequisites, builds the existing tray and signaling service, creates an ephemeral provisioning secret in a child-process environment, starts a temporary signaling tunnel plus the controller tunnel, then opens the Windows tray. No `cd` or manually typed script path is needed.
+3. Open `setup` and double-click `Start RemoteLink.cmd`. It checks prerequisites, builds the existing tray and signaling service, creates an ephemeral provisioning secret in a child-process environment, starts a temporary signaling tunnel plus the controller tunnel, then opens the Windows tray.
 4. Keep the setup window open and the PC awake. Choose **Pair Device** from the Windows tray, scan its fresh QR in the Android app, and approve the phone on Windows. This one-time QR refresh saves the temporary signaling address with the paired PC.
 5. Select the saved PC and connect. Turn off phone Wi-Fi to test from mobile data.
 

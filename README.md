@@ -15,7 +15,7 @@ The mobile-data observation verifies the temporary HTTPS/WebSocket tunnel route,
 
 ## First-time mobile-data pilot
 
-This is currently a development setup, not a consumer installer. A first-time Windows PC needs the Cloudflare Tunnel connector and the .NET 10 SDK. To exercise remote WebRTC and screen sharing, double-click `scripts/Start-RemoteLinkWebRtcPilot.cmd`; it starts the signaling service and both temporary tunnels. This is direct STUN-only WebRTC, with no TURN relay. Follow the [first-time setup guide](docs/FIRST_TIME_SETUP.md) and [pilot guide](docs/CLOUDFLARE_QUICK_TUNNEL_PILOT.md).
+Open the `setup` folder. Install `RemoteLink Android.apk` over the current phone app, then double-click `Start RemoteLink.cmd` on Windows. Keep its window open, scan the tray's QR, and approve the phone. The short instructions are in `setup/READ ME.txt`. A first-time Windows PC needs the Cloudflare Tunnel connector and the .NET 10 SDK. This development pilot uses direct STUN-only WebRTC, with no TURN relay. Follow the [first-time setup guide](docs/FIRST_TIME_SETUP.md) for details.
 
 For same-Wi-Fi control, Cloudflare is not needed. Start the Windows tray, select **Pair Device**, scan its QR in RemoteLink on Android, and approve the matching request on Windows.
 
