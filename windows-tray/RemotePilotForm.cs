@@ -376,7 +376,6 @@ internal sealed class RemotePilotForm : Form
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Show();
             Activate();
-            Send("screen-share-requested");
             return;
         }
         if (frame == "screen-share-started")
@@ -387,6 +386,13 @@ internal sealed class RemotePilotForm : Form
         if (frame == "screen-share-stopped")
         {
             status.Text = "Screen sharing stopped.";
+            Send("""{"v":1,"type":"screen-share-stopped"}""");
+            return;
+        }
+        if (frame == "screen-share-unavailable")
+        {
+            status.Text = "Screen sharing was cancelled or could not start.";
+            Send("""{"v":1,"type":"screen-share-unavailable"}""");
             return;
         }
         if (!frame.StartsWith("r:", StringComparison.Ordinal) && !frame.StartsWith("m:", StringComparison.Ordinal)) return;

@@ -7,20 +7,23 @@ let authorized = false;
 let peer;
 let sharedStream;
 let screenSender;
+let choosingScreen = false;
+let captureGeneration = 0;
 
 const screenStatus = document.querySelector("#screen-status");
 const shareButton = document.querySelector("#share-screen");
 const stopButton = document.querySelector("#stop-sharing");
 
 function stopScreenShare() {
+  ++captureGeneration;
   const stream = sharedStream;
   const sender = screenSender;
   sharedStream = undefined;
   screenSender = undefined;
-  if (sender && peer) peer.removeTrack(sender);
   if (stream) for (const track of stream.getTracks()) track.stop();
+  if (sender && peer && peer.signalingState !== "closed") peer.removeTrack(sender);
   stopButton.disabled = true;
-  shareButton.disabled = !authorized;
+  shareButton.disabled = !authorized || choosingScreen;
   screenStatus.textContent = authorized
     ? "Not sharing. The PC owner can approve a screen share here."
     : "Waiting for an approved phone connection.";
@@ -61,11 +64,13 @@ function listen(channel, prefix) {
 }
 
 shareButton.addEventListener("click", async () => {
-  if (!authorized || !peer || sharedStream) return;
+  if (!authorized || !peer || sharedStream || choosingScreen) return;
+  const generation = ++captureGeneration;
+  choosingScreen = true;
   shareButton.disabled = true;
   screenStatus.textContent = "Choose the screen or window to share in the Windows picker.";
   try {
-    sharedStream = await navigator.mediaDevices.getDisplayMedia({
+    const selectedStream = await navigator.mediaDevices.getDisplayMedia({
       audio: false,
       video: {
         width: { ideal: 1280, max: 1280 },
@@ -73,6 +78,11 @@ shareButton.addEventListener("click", async () => {
         frameRate: { ideal: 12, max: 15 },
       },
     });
+    if (lifetime.signal.aborted || generation !== captureGeneration) {
+      for (const track of selectedStream.getTracks()) track.stop();
+      return;
+    }
+    sharedStream = selectedStream;
     const [videoTrack] = sharedStream.getVideoTracks();
     if (!videoTrack) throw new Error("No screen video track was selected.");
     videoTrack.addEventListener("ended", stopScreenShare, { once: true });
@@ -81,10 +91,15 @@ shareButton.addEventListener("click", async () => {
     screenStatus.textContent = "Sharing the selected screen with the approved phone.";
     bridge.postMessage("screen-share-started");
   } catch (error) {
+    if (lifetime.signal.aborted || generation !== captureGeneration) return;
     stopScreenShare();
+    bridge.postMessage("screen-share-unavailable");
     screenStatus.textContent = error?.name === "NotAllowedError"
       ? "Screen sharing was cancelled or denied on this PC."
       : "Could not start screen sharing. Check the WebView2 screen-capture permission.";
+  } finally {
+    choosingScreen = false;
+    shareButton.disabled = !authorized || Boolean(sharedStream) || lifetime.signal.aborted;
   }
 });
 
@@ -114,7 +129,7 @@ bridge.addEventListener("message", async function start({ data }) {
       onMotionChannel(channel) { listen(channel, "m:"); },
     });
     peer = session.peer;
-    shareButton.disabled = !authorized;
+    shareButton.disabled = !authorized || choosingScreen;
     if (authorized) screenStatus.textContent = "Approved phone connected. Screen sharing is off.";
   } catch { stop(); }
 });

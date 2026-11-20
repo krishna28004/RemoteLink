@@ -2,9 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'core/device_identity.dart';
 import 'core/lan_client.dart';
@@ -28,10 +26,15 @@ class RemoteLinkApp extends StatelessWidget {
     theme: ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xFF80D6B4),
-        brightness: Brightness.dark,
-      ),
+      colorScheme:
+          ColorScheme.fromSeed(
+            seedColor: const Color(0xFF69E5DA),
+            brightness: Brightness.dark,
+          ).copyWith(
+            surface: const Color(0xFF10151D),
+            surfaceContainer: const Color(0xFF1A222E),
+            surfaceContainerHigh: const Color(0xFF242F3D),
+          ),
     ),
     home: const RemoteLinkHome(),
   );
@@ -48,8 +51,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     with WidgetsBindingObserver {
   final _linkInput = TextEditingController();
   final _textInput = TextEditingController();
-  final _keyboardKey = GlobalKey();
-  final _keyboardController = ExpansibleController();
   final _trustedPcStore = TrustedPcStore();
   RemoteLinkInputClient? _client;
   List<TrustedPc> _trustedPcs = [];
@@ -63,6 +64,14 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
   double _sensitivity = 1;
+  int _connectionGeneration = 0;
+
+  TrustedPc? get _selectedPc {
+    for (final device in _trustedPcs) {
+      if (device.id == _selectedPcId) return device;
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -116,7 +125,8 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       return;
     }
     final selected = _trustedPcs.where((device) => device.id == _selectedPcId);
-    if (selected.isNotEmpty && !_busy &&
+    if (selected.isNotEmpty &&
+        !_busy &&
         (!_connected || _client?.connected != true)) {
       if (_connected && mounted) setState(() => _connected = false);
       _scheduleReconnect(selected.first, immediate: true);
@@ -129,7 +139,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     _reconnectTimer?.cancel();
     _linkInput.dispose();
     _textInput.dispose();
-    _keyboardController.dispose();
     final client = _client;
     if (client != null) unawaited(client.close());
     super.dispose();
@@ -154,11 +163,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       _busy = true;
       _status = 'Connecting to ${link.origin.host}…';
     });
+    final generation = ++_connectionGeneration;
     TrustedPc? pairedDevice;
     final client = RemoteLinkLanClient(
       link,
       onStatus: (message) {
-        if (!mounted) return;
+        if (!mounted || generation != _connectionGeneration) return;
         final disconnected = _looksDisconnected(message);
         setState(() {
           if (disconnected) _connected = false;
@@ -167,7 +177,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
               : message;
         });
         if (disconnected && pairedDevice != null) {
-          _scheduleReconnect(pairedDevice!);
+          _scheduleReconnect(pairedDevice);
         }
       },
     );
@@ -243,12 +253,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   Future<void> _connectTrusted(
     TrustedPc device, {
     bool automatic = false,
+    bool refresh = false,
   }) async {
-    if (_busy || _connected) return;
+    if (_busy || (_connected && !refresh)) return;
+    final generation = ++_connectionGeneration;
     _reconnectTimer?.cancel();
-    final previous = _client;
-    _client = null;
-    if (previous != null) await previous.close();
     if (!automatic) {
       _autoReconnectEnabled = true;
       _reconnectAttempt = 0;
@@ -263,7 +272,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       );
       return;
     }
+    final previous = _client;
     setState(() {
+      _client = null;
+      _connected = false;
       _busy = true;
       _status = 'Signing in to ${device.name}…';
     });
@@ -274,7 +286,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           : utf8.encode(device.certificatePem!),
     );
     void onStatus(String message) {
-      if (!mounted) return;
+      if (!mounted || generation != _connectionGeneration) return;
+      if (message.startsWith('Desktop sharing')) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+        return;
+      }
       final disconnected = _looksDisconnected(message);
       setState(() {
         if (disconnected) _connected = false;
@@ -291,8 +309,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
             device.remotePcKey != null
         ? RemoteLinkRemoteClient(device, onStatus: onStatus)
         : RemoteLinkLanClient(link, onStatus: onStatus);
-    _client = client;
     try {
+      if (previous != null) await previous.close();
+      if (!mounted) return;
+      _client = client;
       if (client is RemoteLinkRemoteClient) {
         try {
           await client.connect();
@@ -316,6 +336,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         );
         await client.connect();
       }
+      if (_client?.connected != true) {
+        throw const SocketException(
+          'The control session closed during connection.',
+        );
+      }
       if (mounted) {
         setState(() {
           _connected = true;
@@ -326,27 +351,21 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         unawaited(_trustedPcStore.select(device.id));
       }
     } catch (error) {
-      await client.close();
+      await (_client ?? client).close();
       final errorText = error.toString();
-      final revoked = errorText.contains('401');
-      if (revoked) {
-        await _trustedPcStore.forget(device.id);
-      }
+      final unauthorized =
+          error is HttpException && error.message.contains('401');
       if (mounted) {
         setState(() {
           _client = null;
-          if (revoked) {
-            _trustedPcs = _trustedPcs.where((d) => d.id != device.id).toList();
-            if (_selectedPcId == device.id) _selectedPcId = null;
-          }
-          _status = revoked
-              ? 'This phone is no longer approved on ${device.name}. Approve it again from Windows.'
+          _status = unauthorized
+              ? 'Approval was rejected. Check this phone in Approved Devices on Windows.'
               : errorText.contains('423')
               ? '${device.name} is paused. Resume RemoteLink on Windows and try again.'
               : 'Could not connect to ${device.name}: $error';
         });
       }
-      if (!revoked && !errorText.contains('423')) {
+      if (!unauthorized && !errorText.contains('423')) {
         _scheduleReconnect(device);
       }
     } finally {
@@ -387,9 +406,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         _scheduleReconnect(device);
         return;
       }
-      final old = _client;
-      _client = null;
-      if (old != null) await old.close();
       await _connectTrusted(device, automatic: true);
     });
   }
@@ -453,18 +469,27 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   Future<void> _disconnect() async {
+    if (_busy) return;
+    ++_connectionGeneration;
     _autoReconnectEnabled = false;
     _reconnectTimer?.cancel();
     final client = _client;
-    _client = null;
-    if (client != null) await client.close();
-    if (mounted) {
-      setState(() {
-        _connected = false;
-        _status = _trustedPcs.isEmpty
-            ? 'Disconnected. Scan a fresh pairing QR to reconnect.'
-            : 'Disconnected. Select a saved PC to reconnect.';
-      });
+    setState(() {
+      _client = null;
+      _connected = false;
+      _busy = true;
+    });
+    try {
+      await client?.close();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = _trustedPcs.isEmpty
+              ? 'Disconnected. Scan a fresh pairing QR to reconnect.'
+              : 'Disconnected. Select a saved PC to reconnect.';
+        });
+      }
     }
   }
 
@@ -510,29 +535,174 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     );
   }
 
-  void _openKeyboard() {
-    _keyboardController.expand();
-    final tileContext = _keyboardKey.currentContext;
-    if (tileContext != null) {
-      unawaited(
-        Scrollable.ensureVisible(
-          tileContext,
-          duration: const Duration(milliseconds: 180),
+  void _refreshConnection() {
+    final device = _selectedPc;
+    if (device == null || _busy) return;
+    unawaited(_connectTrusted(device, refresh: true));
+  }
+
+  Future<void> _openDetails() async {
+    final client = _client;
+    if (client == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .76,
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            children: [
+              Text(
+                'Connection details',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              ConnectionDiagnostics(key: ObjectKey(client), client: client),
+            ],
+          ),
         ),
-      );
-    }
+      ),
+    );
+  }
+
+  void _openControlsMenu() {
+    final navigator = Navigator.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.tune),
+              title: const Text('Pointer sensitivity'),
+              subtitle: StatefulBuilder(
+                builder: (context, updateSheet) => Slider(
+                  label: _sensitivity.toStringAsFixed(1),
+                  value: _sensitivity,
+                  min: .5,
+                  max: 2.5,
+                  onChanged: (value) {
+                    setState(() => _sensitivity = value);
+                    updateSheet(() {});
+                  },
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('Connection details'),
+              onTap: () {
+                navigator.pop();
+                unawaited(_openDetails());
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.link_off),
+              title: const Text('Disconnect'),
+              onTap: () {
+                navigator.pop();
+                unawaited(_disconnect());
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openKeyboard() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: FractionallySizedBox(
+            heightFactor: .55,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _textInput,
+                        decoration: const InputDecoration(
+                          hintText: 'Text to send',
+                        ),
+                        onSubmitted: (_) => _sendText(),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Send text',
+                      onPressed: _sendText,
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final key in [
+                      'Enter',
+                      'Backspace',
+                      'Escape',
+                      'Tab',
+                      'Delete',
+                      'ArrowLeft',
+                      'ArrowRight',
+                      'ArrowUp',
+                      'ArrowDown',
+                      'Home',
+                      'End',
+                      'PageUp',
+                      'PageDown',
+                      for (var number = 1; number <= 12; number++) 'F$number',
+                    ])
+                      TextButton(
+                        onPressed: () => _send('key', {'key': key}),
+                        child: Text(key),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('RemoteLink'),
+      leading: _connected
+          ? IconButton(
+              tooltip: 'Controls menu',
+              onPressed: _openControlsMenu,
+              icon: const Icon(Icons.menu),
+            )
+          : null,
+      title: const Row(
+        children: [
+          Icon(Icons.link, color: Color(0xFF69E5DA)),
+          SizedBox(width: 8),
+          Flexible(child: Text('RemoteLink', overflow: TextOverflow.ellipsis)),
+        ],
+      ),
       actions: [
-        if (_selectedPcId != null)
+        if (_selectedPc != null)
           IconButton(
-            tooltip: 'PC power controls',
-            onPressed: _openPowerMenu,
-            icon: const Icon(Icons.power_settings_new),
+            tooltip: 'Refresh connection',
+            onPressed: _busy ? null : _refreshConnection,
+            icon: const Icon(Icons.refresh),
           ),
       ],
     ),
@@ -542,12 +712,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ConnectionStatusBanner(
-              status: _status,
-              connected: _connected,
-              busy: _busy,
-            ),
-            const SizedBox(height: 12),
+            if (!_connected)
+              ConnectionStatusBanner(
+                status: _status,
+                connected: _connected,
+                busy: _busy,
+              ),
+            if (!_connected) const SizedBox(height: 12),
             if (!_connected) ...[
               Expanded(
                 child: SingleChildScrollView(
@@ -576,7 +747,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                             child: ListTile(
                               leading: const Icon(Icons.computer),
                               title: Text(device.name),
-                              subtitle: const Text('Saved securely on this phone'),
+                              subtitle: const Text(
+                                'Saved securely on this phone',
+                              ),
                               onTap: _busy
                                   ? null
                                   : () => unawaited(_connectTrusted(device)),
@@ -640,144 +813,14 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
               ),
             ] else ...[
               Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  children: [
-                    DesktopPreviewPanel(client: _client!),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      height: 210,
-                      child: Touchpad(
-                        client: _client!,
-                        sensitivity: _sensitivity,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonal(
-                            onPressed: () => _send('click', {'button': 'left'}),
-                            child: const Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.mouse_outlined),
-                                SizedBox(height: 4),
-                                Text('Left click'),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: FilledButton.tonal(
-                            onPressed: () =>
-                                _send('click', {'button': 'right'}),
-                            child: const Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.ads_click_outlined),
-                                SizedBox(height: 4),
-                                Text('Right click'),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: FilledButton.tonal(
-                            onPressed: _openKeyboard,
-                            child: const Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.keyboard_outlined),
-                                SizedBox(height: 4),
-                                Text('Keyboard'),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        const Text('Sensitivity'),
-                        Expanded(
-                          child: Slider(
-                            value: _sensitivity,
-                            min: 0.5,
-                            max: 2.5,
-                            onChanged: (value) =>
-                                setState(() => _sensitivity = value),
-                          ),
-                        ),
-                      ],
-                    ),
-                    ExpansionTile(
-                      title: const Text('Connection diagnostics'),
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                          child: ConnectionDiagnostics(client: _client!),
-                        ),
-                      ],
-                    ),
-                    ExpansionTile(
-                      key: _keyboardKey,
-                      controller: _keyboardController,
-                      title: const Text('Keyboard'),
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _textInput,
-                                decoration: const InputDecoration(
-                                  hintText: 'Text to send',
-                                ),
-                                onSubmitted: (_) => _sendText(),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: _sendText,
-                              icon: const Icon(Icons.send),
-                            ),
-                          ],
-                        ),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final key in [
-                              'Enter',
-                              'Backspace',
-                              'Escape',
-                              'Tab',
-                              'Delete',
-                              'ArrowLeft',
-                              'ArrowRight',
-                              'ArrowUp',
-                              'ArrowDown',
-                              'Home',
-                              'End',
-                              'PageUp',
-                              'PageDown',
-                              for (var number = 1; number <= 12; number++)
-                                'F$number',
-                            ])
-                              TextButton(
-                                onPressed: () => _send('key', {'key': key}),
-                                child: Text(key),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    TextButton.icon(
-                      onPressed: () => unawaited(_disconnect()),
-                      icon: const Icon(Icons.link_off),
-                      label: const Text('Disconnect'),
-                    ),
-                  ],
+                child: ControlSurface(
+                  client: _client!,
+                  pcName: _selectedPc?.name ?? 'Paired PC',
+                  sensitivity: _sensitivity,
+                  onPower: _openPowerMenu,
+                  onLeftClick: () => _send('click', {'button': 'left'}),
+                  onRightClick: () => _send('click', {'button': 'right'}),
+                  onKeyboard: _openKeyboard,
                 ),
               ),
             ],

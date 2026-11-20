@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/lan_client.dart';
 
@@ -33,6 +34,7 @@ class ConnectionStatusBanner extends StatelessWidget {
     required this.status,
     required this.connected,
     required this.busy,
+    super.key,
   });
 
   final String status;
@@ -60,10 +62,7 @@ class ConnectionStatusBanner extends StatelessWidget {
           if (busy)
             SizedBox.square(
               dimension: 18,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: tint,
-              ),
+              child: CircularProgressIndicator(strokeWidth: 2, color: tint),
             )
           else
             Icon(
@@ -86,149 +85,246 @@ class ConnectionStatusBanner extends StatelessWidget {
   }
 }
 
+class ControlSurface extends StatelessWidget {
+  const ControlSurface({
+    required this.client,
+    required this.pcName,
+    required this.sensitivity,
+    required this.onPower,
+    required this.onLeftClick,
+    required this.onRightClick,
+    required this.onKeyboard,
+    super.key,
+  });
+
+  final RemoteLinkInputClient client;
+  final String pcName;
+  final double sensitivity;
+  final VoidCallback onPower, onLeftClick, onRightClick, onKeyboard;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final pc = ListTile(
+      dense: true,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      tileColor: colors.surfaceContainer,
+      leading: Icon(Icons.desktop_windows_outlined, color: colors.primary),
+      title: Text(pcName, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: Tooltip(
+        message: 'Connected',
+        child: Icon(
+          Icons.circle,
+          color: colors.primary,
+          size: 12,
+          semanticLabel: 'Connected',
+        ),
+      ),
+    );
+    final preview = DesktopPreviewPanel(key: ObjectKey(client), client: client);
+    final pad = Touchpad(
+      key: ObjectKey(client),
+      client: client,
+      sensitivity: sensitivity,
+      onPower: onPower,
+    );
+    final actions = Row(
+      children: [
+        Expanded(
+          child: _ControlButton(
+            icon: Icons.mouse_outlined,
+            label: 'Left click',
+            onPressed: onLeftClick,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _ControlButton(
+            icon: Icons.ads_click_outlined,
+            label: 'Right click',
+            onPressed: onRightClick,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _ControlButton(
+            icon: Icons.keyboard_outlined,
+            label: 'Keyboard',
+            onPressed: onKeyboard,
+          ),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxHeight < 370 && constraints.maxWidth > 530) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    pc,
+                    const SizedBox(height: 10),
+                    Expanded(child: preview),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  children: [
+                    Expanded(child: pad),
+                    const SizedBox(height: 10),
+                    actions,
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            pc,
+            const SizedBox(height: 10),
+            Expanded(flex: 4, child: preview),
+            const SizedBox(height: 10),
+            Expanded(flex: 5, child: pad),
+            const SizedBox(height: 10),
+            actions,
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ControlButton extends StatelessWidget {
+  const _ControlButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => FilledButton.tonal(
+    style: FilledButton.styleFrom(
+      minimumSize: const Size(0, 52),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+    ),
+    onPressed: onPressed,
+    child: Semantics(
+      label: label,
+      excludeSemantics: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 19),
+          const SizedBox(height: 2),
+          SizedBox(
+            width: double.infinity,
+            child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class DesktopPreviewPanel extends StatelessWidget {
   const DesktopPreviewPanel({required this.client, super.key});
 
   final RemoteLinkInputClient client;
 
+  void _feedback(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.desktop_windows_outlined, color: colors.primary),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Desktop preview',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-                ValueListenableBuilder<bool>(
-                  valueListenable: client.screenShareActive,
-                  builder: (context, sharing, _) => Chip(
-                    avatar: Icon(
-                      sharing ? Icons.circle : Icons.circle_outlined,
-                      size: 10,
-                      color: sharing ? colors.primary : colors.onSurfaceVariant,
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: client.screenShareActive,
+    builder: (context, sharing, _) {
+      final colors = Theme.of(context).colorScheme;
+      final renderer = client.screenRenderer;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: ColoredBox(
+          color: sharing ? Colors.black : colors.surfaceContainer,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (sharing && renderer != null)
+                RTCVideoView(renderer)
+              else
+                Center(
+                  child: TextButton.icon(
+                    icon: Icon(
+                      client.supportsScreenShare
+                          ? Icons.cast
+                          : Icons.monitor_outlined,
                     ),
                     label: Text(
-                      sharing
-                          ? 'LIVE'
-                          : client.supportsScreenShare
-                          ? 'READY'
-                          : 'CONTROL ONLY',
-                      style: const TextStyle(fontSize: 10),
+                      client.supportsScreenShare
+                          ? 'Request live screen'
+                          : 'Desktop view · WebRTC required',
                     ),
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
+                    onPressed: () {
+                      if (!client.supportsScreenShare) {
+                        _feedback(
+                          context,
+                          'On Windows, start the RemoteLink WebRTC pilot and pair from its QR to enable Desktop View.',
+                        );
+                      } else {
+                        _feedback(
+                          context,
+                          client.requestScreenShare()
+                              ? 'Approve screen sharing in the RemoteLink window on your PC.'
+                              : 'Could not reach the PC. Refresh the connection and try again.',
+                        );
+                      }
+                    },
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: ValueListenableBuilder<bool>(
-                  valueListenable: client.screenShareActive,
-                  builder: (context, sharing, _) {
-                    final renderer = client.screenRenderer;
-                    if (sharing && renderer != null) {
-                      return ColoredBox(
-                        color: Colors.black,
-                        child: RTCVideoView(
-                          renderer,
-                          objectFit:
-                              RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                        ),
-                      );
-                    }
-                    return ColoredBox(
-                      color: colors.surfaceContainerLow,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.desktop_windows_outlined,
-                            size: 30,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 7),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: Text(
-                              client.supportsScreenShare
-                                  ? 'Request a live view, then approve it on your PC.'
-                                  : 'Live view is unavailable on this connection type.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            ValueListenableBuilder<bool>(
-              valueListenable: client.screenShareActive,
-              builder: (context, sharing, _) => OutlinedButton.icon(
-                onPressed: !client.supportsScreenShare
-                    ? null
-                    : () {
-                        final ok = sharing
-                            ? client.stopScreenShare()
-                            : client.requestScreenShare();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(ok
-                                ? sharing
-                                    ? 'Stop request sent.'
-                                    : 'Request sent. Approve screen sharing on the PC.'
-                                : 'Could not send the screen-sharing request.'),
-                            duration: const Duration(seconds: 3),
-                          ),
+              if (sharing)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Stop live screen',
+                    onPressed: () {
+                      if (!client.stopScreenShare()) {
+                        _feedback(
+                          context,
+                          'Could not send the stop request. Stop sharing on the PC.',
                         );
-                      },
-                icon: Icon(
-                  !client.supportsScreenShare
-                      ? Icons.block_outlined
-                      : sharing
-                      ? Icons.stop_screen_share
-                      : Icons.cast,
+                      }
+                    },
+                    icon: const Icon(Icons.stop_screen_share_outlined),
+                  ),
                 ),
-                label: Text(
-                  !client.supportsScreenShare
-                      ? 'Screen sharing unavailable'
-                      : sharing
-                      ? 'Stop live screen'
-                      : 'Request live screen',
-                ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 class PowerMenu extends StatefulWidget {
-  const PowerMenu({required this.client, required this.onSleepAccepted});
+  const PowerMenu({
+    required this.client,
+    required this.onSleepAccepted,
+    super.key,
+  });
 
   final RemoteLinkInputClient? client;
   final VoidCallback onSleepAccepted;
@@ -277,7 +373,9 @@ class _PowerMenuState extends State<PowerMenu> {
     } else {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('The PC did not accept the sleep request. It may be locked or disconnected.'),
+          content: Text(
+            'The PC did not accept the sleep request. It may be locked or disconnected.',
+          ),
         ),
       );
     }
@@ -286,7 +384,8 @@ class _PowerMenuState extends State<PowerMenu> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final canSleep = widget.client?.supportsSleep == true &&
+    final canSleep =
+        widget.client?.supportsSleep == true &&
         widget.client?.connected == true;
     return SafeArea(
       child: Padding(
@@ -416,10 +515,16 @@ class _ScanPageState extends State<ScanPage> {
 }
 
 class Touchpad extends StatefulWidget {
-  const Touchpad({required this.client, required this.sensitivity, super.key});
+  const Touchpad({
+    required this.client,
+    required this.sensitivity,
+    required this.onPower,
+    super.key,
+  });
 
   final RemoteLinkInputClient client;
   final double sensitivity;
+  final VoidCallback onPower;
 
   @override
   State<Touchpad> createState() => _TouchpadState();
@@ -519,7 +624,7 @@ class _TouchpadState extends State<Touchpad> {
     if (_pointers.length == 2) {
       _wheelX -= delta.dx / 2;
       _wheelY += delta.dy / 2;
-    } else if (!_tapCandidate) {
+    } else if (_pointers.length == 1 && !_tapCandidate) {
       widget.client.recordPointerSample();
       _samplesSinceFlush++;
       _moveX += delta.dx * widget.sensitivity;
@@ -543,52 +648,60 @@ class _TouchpadState extends State<Touchpad> {
     _pointers.remove(event.pointer);
     _tapCandidate = false;
     _moveX = _moveY = _wheelX = _wheelY = 0;
+    _samplesSinceFlush = 0;
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.opaque,
-    onPointerDown: _down,
-    onPointerMove: _move,
-    onPointerUp: _up,
-    onPointerCancel: _cancel,
-    child: Container(
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Theme.of(context).colorScheme.surfaceContainerHigh,
-            Theme.of(context).colorScheme.surfaceContainerLow,
-          ],
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _down,
+          onPointerMove: _move,
+          onPointerUp: _up,
+          onPointerCancel: _cancel,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [colors.surfaceContainerHigh, colors.surface],
+              ),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: colors.primary.withValues(alpha: .65)),
+            ),
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 14,
+                  top: 12,
+                  child: Text('Touchpad', style: theme.textTheme.titleMedium),
+                ),
+                Center(
+                  child: Icon(
+                    Icons.add,
+                    color: colors.onSurfaceVariant,
+                    size: 30,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.primary.withValues(alpha: .6),
+        Positioned(
+          right: 4,
+          top: 4,
+          child: IconButton.filledTonal(
+            tooltip: 'PC power controls',
+            onPressed: widget.onPower,
+            icon: const Icon(Icons.power_settings_new),
+          ),
         ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.touch_app_outlined,
-            size: 30,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Touchpad',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Move · Tap to click · Two fingers to scroll',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-    ),
-  );
+      ],
+    );
+  }
 }

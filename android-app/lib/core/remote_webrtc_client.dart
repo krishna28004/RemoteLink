@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:pointycastle/export.dart';
@@ -72,9 +73,10 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   @override
   Future<bool> requestSleep() async {
     if (!connected) return false;
-    final requestId = List<int>.generate(16, (_) => Random.secure().nextInt(256))
-        .map((value) => value.toRadixString(16).padLeft(2, '0'))
-        .join();
+    final requestId = List<int>.generate(
+      16,
+      (_) => Random.secure().nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
     final result = Completer<bool>();
     _pendingPowerResults[requestId] = result;
     if (!send('sleep', {'requestId': requestId})) {
@@ -348,14 +350,31 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
     _screenRenderer = renderer;
+    renderer.onFirstFrameRendered = () {
+      if (!_closed && renderer.srcObject != null) {
+        _screenShareActive.value = true;
+      }
+    };
+    renderer.onResize = () {
+      if (!_closed &&
+          renderer.srcObject != null &&
+          renderer.videoWidth > 0 &&
+          renderer.videoHeight > 0) {
+        _screenShareActive.value = true;
+      }
+    };
     await peer.addTransceiver(
       kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
     );
     peer.onTrack = (event) {
-      if (event.track.kind != 'video' || event.streams.isEmpty || _closed) return;
+      if (event.track.kind != 'video' ||
+          event.streams.isEmpty ||
+          _closed ||
+          !_authorized) {
+        return;
+      }
       renderer.srcObject = event.streams.first;
-      _screenShareActive.value = true;
       event.track.onEnded = () {
         if (_closed) return;
         renderer.srcObject = null;
@@ -396,7 +415,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       final map = candidate.toMap() as Map<String, dynamic>;
       if (candidate.candidate == null) return;
       if (!_localDescriptionSent || _updatingLocalDescription) {
-        if (_pendingLocalCandidates.length < 64) _pendingLocalCandidates.add(map);
+        if (_pendingLocalCandidates.length < 64) {
+          _pendingLocalCandidates.add(map);
+        }
       } else {
         _sendSignal({'type': 'candidate', 'candidate': map});
       }
@@ -473,7 +494,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
 
   Future<void> _sendLocalDescription() async {
     final local = await _peer!.getLocalDescription();
-    if (local == null) throw StateError('Could not create a WebRTC description.');
+    if (local == null) {
+      throw StateError('Could not create a WebRTC description.');
+    }
     _sendSignal({'type': 'description', 'description': local.toMap()});
     _localDescriptionSent = true;
     _updatingLocalDescription = false;
@@ -499,6 +522,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       if (!reliable || message.isBinary || _closed) return;
       try {
         final decoded = jsonDecode(message.text) as Map<String, dynamic>;
+        if (decoded['v'] != 1) return;
         if (decoded['type'] == 'challenge') {
           onStatus('Verifying the Windows PC identity…');
           unawaited(_answerChallenge(channel, decoded));
@@ -516,12 +540,21 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           if (decoded['serverApplyMs'] is num) {
             _serverApplyMs = (decoded['serverApplyMs'] as num).toDouble();
           }
+        } else if (decoded['type'] == 'screen-share-stopped' && _authorized) {
+          _screenRenderer?.srcObject = null;
+          _screenShareActive.value = false;
+          onStatus('Desktop sharing stopped.');
+        } else if (decoded['type'] == 'screen-share-unavailable' &&
+            _authorized) {
+          onStatus(
+            'Desktop sharing was cancelled or could not start on Windows.',
+          );
         } else if (decoded['type'] == 'power-result') {
           final id = decoded['requestId'];
           if (id is String && decoded['status'] is String) {
-            _pendingPowerResults.remove(id)?.complete(
-              decoded['status'] == 'accepted',
-            );
+            _pendingPowerResults
+                .remove(id)
+                ?.complete(decoded['status'] == 'accepted');
           }
         }
       } on FormatException {
