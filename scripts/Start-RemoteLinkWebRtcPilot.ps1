@@ -72,9 +72,15 @@ try {
         }
         foreach ($log in @($stdout, $stderr)) {
             if (Test-Path -LiteralPath $log) {
-                $contents = Get-Content -LiteralPath $log -Raw
-                if ($contents -match 'https://([a-z0-9-]+\.trycloudflare\.com)') {
-                    $signalHost = $Matches[1].ToLowerInvariant()
+                $contents = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+                if ([string]::IsNullOrWhiteSpace($contents)) { continue }
+                $urlMatch = [regex]::Match(
+                    $contents,
+                    'https://([a-z0-9-]+\.trycloudflare\.com)',
+                    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+                )
+                if ($urlMatch.Success -and $urlMatch.Groups[1].Success) {
+                    $signalHost = $urlMatch.Groups[1].Value.ToLowerInvariant()
                     break
                 }
             }
