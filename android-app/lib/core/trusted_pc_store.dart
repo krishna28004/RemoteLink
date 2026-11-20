@@ -52,11 +52,39 @@ class TrustedPc {
 
 class TrustedPcStore {
   TrustedPcStore({FlutterSecureStorage? storage})
-    : _storage = storage ?? const FlutterSecureStorage();
+    : _storage =
+          storage ??
+          const FlutterSecureStorage(
+            aOptions: AndroidOptions(
+              resetOnError: false,
+              migrateWithBackup: true,
+            ),
+          );
 
   static const _key = 'trusted_pcs_v1';
   static const _lastSelectedKey = 'last_selected_pc_v1';
-  final FlutterSecureStorage _storage;
+  static const _recoveryMarker = 'recovery_storage_active';
+  final FlutterSecureStorage _recoveryStorage = const FlutterSecureStorage(
+    aOptions: AndroidOptions(
+      storageNamespace: 'remotelink_recovery_v1',
+      resetOnError: false,
+    ),
+  );
+  FlutterSecureStorage _storage;
+
+  Future<void> open() async {
+    if (await _recoveryStorage.read(key: _recoveryMarker) == '1') {
+      _storage = _recoveryStorage;
+    }
+  }
+
+  Future<void> startFreshAfterConfirmation() async {
+    await _recoveryStorage.write(key: _recoveryMarker, value: '1');
+    if (await _recoveryStorage.read(key: _recoveryMarker) != '1') {
+      throw StateError('New secure storage could not be verified.');
+    }
+    _storage = _recoveryStorage;
+  }
 
   Future<List<TrustedPc>> load() async {
     final data = await _storage.read(key: _key);
@@ -69,11 +97,9 @@ class TrustedPcStore {
           .map(TrustedPc.fromJson)
           .toList(growable: false);
     } on FormatException {
-      await _storage.delete(key: _key);
-      return [];
+      throw const FormatException('Saved device data could not be decoded.');
     } on TypeError {
-      await _storage.delete(key: _key);
-      return [];
+      throw const FormatException('Saved device data has an invalid format.');
     }
   }
 
@@ -84,10 +110,8 @@ class TrustedPcStore {
 
   Future<String?> lastSelectedId() => _storage.read(key: _lastSelectedKey);
 
-  Future<void> select(String id) => _storage.write(
-    key: _lastSelectedKey,
-    value: id,
-  );
+  Future<void> select(String id) =>
+      _storage.write(key: _lastSelectedKey, value: id);
 
   Future<void> forget(String id) async {
     final devices = await load();

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/device_identity.dart';
@@ -59,6 +60,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   bool _busy = false;
   bool _manual = false;
   bool _loadingDevices = true;
+  String? _storageError;
   bool _autoReconnectEnabled = true;
   String? _selectedPcId;
   Timer? _reconnectTimer;
@@ -81,7 +83,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   Future<void> _loadTrustedPcs() async {
+    if (mounted) setState(() => _loadingDevices = true);
     try {
+      await _trustedPcStore.open();
       final devices = await _trustedPcStore.load();
       final savedSelection = await _trustedPcStore.lastSelectedId();
       final selectedId = devices.any((device) => device.id == savedSelection)
@@ -97,6 +101,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           _trustedPcs = devices;
           _selectedPcId = selectedId;
           _loadingDevices = false;
+          _storageError = null;
         });
         final selected = devices.where((device) => device.id == selectedId);
         if (selected.isNotEmpty) {
@@ -107,13 +112,58 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           });
         }
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
+        final rawCode = error is PlatformException
+            ? error.code
+            : error.runtimeType.toString();
+        final safeCode = rawCode.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
         setState(() {
           _loadingDevices = false;
-          _status = 'Could not open the phone’s secure device storage.';
+          _storageError = safeCode.length > 40
+              ? safeCode.substring(0, 40)
+              : safeCode;
+          _status = 'Could not open saved devices. Your pairing has been kept.';
         });
       }
+    }
+  }
+
+  Future<void> _startFreshPairing() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Set up this phone again?'),
+        content: const Text(
+          'RemoteLink cannot read the previous phone identity. This will create new secure storage and require a fresh QR and Windows approval. The old encrypted record will be kept on this phone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Set up again'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _trustedPcStore.startFreshAfterConfirmation();
+      if (!mounted) return;
+      setState(() {
+        _trustedPcs = [];
+        _selectedPcId = null;
+        _storageError = null;
+        _status = 'Secure storage is ready. Scan a fresh PC pairing QR.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _status = 'New secure storage could not be opened. Check your phone security settings.',
+      );
     }
   }
 
@@ -730,6 +780,20 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                           padding: EdgeInsets.all(12),
                           child: Center(child: CircularProgressIndicator()),
                         ),
+                      if (_storageError != null) ...[
+                        Text('Secure storage error: $_storageError'),
+                        OutlinedButton.icon(
+                          onPressed: _loadingDevices
+                              ? null
+                              : () => unawaited(_loadTrustedPcs()),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry saved devices'),
+                        ),
+                        TextButton(
+                          onPressed: _startFreshPairing,
+                          child: const Text('Set up this phone again'),
+                        ),
+                      ],
                       if (_trustedPcs.isNotEmpty) ...[
                         const Align(
                           alignment: Alignment.centerLeft,
