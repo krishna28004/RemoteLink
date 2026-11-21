@@ -50,7 +50,7 @@ Still blocked:
 | 6 | Authoritative revocation | `[x] IMPLEMENTED + TESTED` | Tombstones, room cancel, host polling, 30-s fail-closed. |
 | 7 | Unsigned `ready` host-proof bypass | `[x] IMPLEMENTED + TESTED` | `HostProofGate`/`HostProofVerifier`; 8 tests. |
 | 8 | `PairingCheck --presentation` fails | `[x] IMPLEMENTED + TESTED` | Command passes after protocol/capability repair. |
-| 9 | Privacy/license/support/SBOM/monitoring/backups | `[~] PARTIAL` | Privacy draft only; license decision pending; rest not started. |
+| 9 | Privacy/license/support/SBOM/monitoring/backups | `[~] PARTIAL` | Privacy/support drafts and SBOM generation; license/notices/monitoring/backups pending. |
 | 10 | Physical Android/projector/reboot/TURN tests | `[ ] NOT EXECUTED` | No device/infrastructure available. |
 
 ## 3. Current Implementation Status
