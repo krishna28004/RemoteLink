@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 
 const root = await mkdtemp(join(tmpdir(), "remotelink-signaling-"));
+const provisionKey = randomBytes(32).toString("hex");
 const instance = spawn("dotnet", [
   process.argv[2] ?? "remote-signaling/bin/Release/net10.0/RemoteLink.Signaling.dll"
 ], {
@@ -16,7 +17,7 @@ const instance = spawn("dotnet", [
     LOCALAPPDATA: root,
     RemoteLink__SignalingPort: "5098",
     RemoteLink__EnableDesktopPilot: "true",
-    RemoteLink__ProvisionKey: randomBytes(32).toString("hex"),
+    RemoteLink__ProvisionKey: provisionKey,
     RemoteLink__RegistryPath: join(root, "registry.json")
   }
 });
@@ -135,6 +136,19 @@ try {
   });
   assert.equal(reconnect.status, 401);
   console.log("PASS: revocation closed the active room and rejected the revoked phone");
+
+  const secondPc = identity();
+  await authenticate("pc", secondPc);
+  const revokedPc = await fetch(base + "/v1/devices/pc/" + secondPc.deviceId, {
+    method: "DELETE", headers: { Authorization: "Bearer " + provisionKey }
+  });
+  assert.equal(revokedPc.status, 204);
+  const revokedPcChallenge = await fetch(base + "/v1/devices/pc/challenge", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceId: secondPc.deviceId, publicKey: secondPc.publicKey })
+  });
+  assert.equal(revokedPcChallenge.status, 401);
+  console.log("PASS: operator PC revocation is durable and rejects re-enrollment");
 } finally {
   for (const socket of sockets) socket.close();
   instance.kill();

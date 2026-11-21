@@ -39,6 +39,7 @@ Implemented:
 - `AuthorizePhone` rejects a tombstoned ID with `409 Conflict`, so the PC's 10-second trusted-phone sync cannot silently re-add it.
 - `RemoteInbox.SyncTrustedPhonesAsync` fetches tombstones and removes those identities from both local device stores before syncing.
 - `RoomTable.RevokePhone` cancels the matching signaling room and closes its sockets.
+- `DELETE /v1/devices/pc/{pcId}` requires the operator provisioning secret, marks the PC revoked, clears its phone bindings and sessions, and cancels its rooms. The revoked PC cannot enroll again; the tombstone survives restart.
 - `RemotePilotForm` polls the revocation list every 2 seconds while a remote lease is active.
 - The input execution predicate checks `authorizationValid` for every command, not just at connection time.
 - If the service cannot be reached, remote input fails closed after 30 seconds without a successful authoritative check. A pending input is blocked as soon as the flag clears.
@@ -58,7 +59,7 @@ Persistence tests:
 
 Limitations:
 
-- PC revocation/rotation is still not implemented.
+- PC revocation requires the operator provisioning secret; there is no end-user admin console or audit log yet.
 - A phone can create a new identity and be approved again only through a new QR/owner approval; the old identity remains revoked.
 - Physical tests for revoke during pointer, keyboard, and screen streaming remain required.
 

@@ -88,11 +88,12 @@ Still blocked:
 - [x] **IMPLEMENTED** — `AuthorizePhone` returns `409` for a tombstoned identity; sync cannot re-add it.
 - [x] **IMPLEMENTED** — `GET /v1/devices/pc/{pcId}/revocations`.
 - [x] **IMPLEMENTED** — `RoomTable.RevokePhone` cancels matching rooms/sockets.
+- [x] **IMPLEMENTED** — operator PC revocation (`DELETE /v1/devices/pc/{pcId}` with the provisioning secret) marks the PC record revoked, clears bindings/sessions, cancels rooms, and rejects re-enrollment.
 - [x] **IMPLEMENTED** — `RemoteInbox` removes tombstoned phones from both local stores.
 - [x] **IMPLEMENTED** — `RemotePilotForm` polls every 2 seconds and checks `authorizationValid` at the input boundary.
 - [x] **IMPLEMENTED** — 30-second fail-closed network policy.
 - [x] **TESTED** — `RemoteRegistryChecks`: idempotent revoke, re-add rejection, tombstone visibility, restart persistence, 1 h/24 h.
-- [x] **TESTED** — `WebRtcSignalingChecks`: revoke closes host+phone sockets, room returns 404, phone token cannot reconnect.
+- [x] **TESTED** — `WebRtcSignalingChecks`: revoke closes host+phone sockets, room returns 404, phone token cannot reconnect, operator PC revocation rejects re-enrollment.
 - [ ] **PHYSICALLY VERIFIED** — pointer/keyboard/streaming revoke on a real device.
 - Files: `remote-signaling/DeviceRegistry.cs`, `remote-signaling/Program.cs`, `remote-signaling/ConnectionMailbox.cs`, `windows-tray/RemoteInbox.cs`, `windows-tray/RemotePilotForm.cs`, `tests/RemoteRegistryChecks/Program.cs`, `tests/WebRtcSignalingChecks.mjs`, `docs/security/P0_AUTH_AND_REVOCATION.md`.
 - Remaining: PC revocation, server-side revocation audit log, physical latency measurement.
@@ -157,7 +158,7 @@ Still blocked:
 - [x] **IMPLEMENTED** — `scripts/Build-Android.ps1 -Bundle` builds/copies an AAB.
 - [x] **IMPLEMENTED** — script warns when output is debug-signed.
 - [ ] **BLOCKED** — no upload keystore, Play App Signing, Play Console access.
-- [ ] **NOT TESTED** — AAB build on this machine (no Android SDK/Flutter release path exercised here).
+- [ ] **NOT TESTED** — signed AAB build (no upload key). An unsigned/debug-signed AAB build was exercised successfully.
 - Remaining: create upload key in protected storage, build signed AAB, Play internal track, versionCode migration.
 
 ## 10. Signing and Updates
@@ -206,9 +207,11 @@ Executed on 2026-11-22 after the changes:
 | `DeviceStoreChecks` | **PASS** |
 | `RemoteRegistryChecks` | **PASS** — includes new tombstone/revocation tests |
 | `PresentationChecks` build | **PASS** (not run; opens PowerPoint) |
-| `WebRtcSignalingChecks` | **PASS** — includes active-room revocation |
+| `WebRtcSignalingChecks` | **PASS** — includes active-room phone revocation and durable operator PC revocation |
 | `WebRtcMediaChecks` | **PASS** — VP8, 26 packets, 13 frames |
 | `PairingCheck --presentation` | **PASS** |
+| `flutter build apk --release --target-platform android-arm64` | **PASS** — 67.6 MB, debug-signed test artifact |
+| `flutter build appbundle --release` | **PASS** — 76.3 MB, debug-signed test artifact |
 
 Not run: Android Gradle/AAB/release build, Windows installer, physical devices, TURN.
 
@@ -253,7 +256,7 @@ No public deployment was performed or claimed.
 5. No physical acceptance evidence.
 6. No independent security review.
 7. Privacy/license/support/SBOM/monitoring/backups incomplete.
-8. PC revocation/rotation still absent.
+8. PC revocation administration lacks an audit log/self-service console.
 9. Quick Tunnel input remains non-E2E; consumer builds must use WebRTC/DTLS only.
 10. Presentation DPI/COM-worker/wake-lock refinements remain.
 

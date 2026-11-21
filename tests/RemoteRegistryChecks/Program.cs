@@ -123,6 +123,20 @@ try
         Check(registry.BeginPhone(pcId, phoneId, phoneKey).Status == RegistryStatus.Unauthorized,
             "revocation persists across restart and elapsed time");
     }
+    using var revokedPc = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    string revokedPcId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    string revokedPcKey = Convert.ToBase64String(revokedPc.ExportSubjectPublicKeyInfo());
+    var revokeEnrollment = registry.BeginPc(revokedPcId, revokedPcKey);
+    Check(revokeEnrollment.Status == RegistryStatus.Ok &&
+        registry.CompletePc(revokedPcId, revokeEnrollment.Nonce!, Sign(revokedPc, revokeEnrollment.Transcript!), out _)
+            .Status == RegistryStatus.Ok, "second PC enrolls for revocation test");
+    Check(registry.RevokePc(revokedPcId).Status == RegistryStatus.Ok, "operator revokes PC");
+    Check(registry.RevokePc(revokedPcId).Status == RegistryStatus.Ok, "PC revocation is idempotent");
+    Check(registry.BeginPc(revokedPcId, revokedPcKey).Status == RegistryStatus.Unauthorized,
+        "revoked PC cannot authenticate again");
+    registry = new DeviceRegistry(file, clock);
+    Check(registry.BeginPc(revokedPcId, revokedPcKey).Status == RegistryStatus.Unauthorized,
+        "PC revocation persists across restart");
     Console.WriteLine("RemoteRegistryChecks passed.");
 }
 finally { Directory.Delete(root, true); }

@@ -155,6 +155,15 @@ app.MapDelete("/v1/devices/phone/{phoneId}", (string phoneId, HttpContext http) 
     if (result.Status == RegistryStatus.Ok && pcId is not null) rooms.RevokePhone(pcId, phoneId);
     return RegistryResponse(result);
 });
+app.MapDelete("/v1/devices/pc/{pcId}", (string pcId, HttpContext http) =>
+{
+    // PC revocation is an operator action, authenticated by the provisioning
+    // secret rather than by the compromised PC credential itself.
+    if (!Room.Match(Bearer(http), provision)) return Results.Unauthorized();
+    var result = deviceRegistry.RevokePc(pcId);
+    if (result.Status == RegistryStatus.Ok) rooms.RevokePc(pcId);
+    return RegistryResponse(result);
+});
 app.MapGet("/v1/devices/pc/{pcId}/revocations", (string pcId, HttpContext http) =>
 {
     var result = deviceRegistry.RevokedPhones(Bearer(http) ?? "", pcId, out var phoneIds);
@@ -476,6 +485,19 @@ internal sealed class RoomTable
             foreach (string id in rooms.Where(entry =>
                          entry.Value.PcId == pcId && entry.Value.PhoneId == phoneId)
                      .Select(entry => entry.Key).ToArray())
+            {
+                rooms[id].SignalStopped.Cancel();
+                rooms.Remove(id);
+            }
+        }
+    }
+
+    public void RevokePc(string pcId)
+    {
+        lock (gate)
+        {
+            foreach (string id in rooms.Where(entry => entry.Value.PcId == pcId)
+                         .Select(entry => entry.Key).ToArray())
             {
                 rooms[id].SignalStopped.Cancel();
                 rooms.Remove(id);
