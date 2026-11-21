@@ -14,15 +14,9 @@ import 'trusted_pc_store.dart';
 /// Native Flutter client for the existing RemoteLink remote-signaling protocol.
 /// Device enrollment and signed peer proof happen before controls are enabled.
 class RemoteLinkRemoteClient implements RemoteLinkInputClient {
-  RemoteLinkRemoteClient(this.device, {required this.onStatus}) {
-    // A setup failure can arrive before connect() starts awaiting readiness.
-    unawaited(_ready.future.then<void>((_) {}, onError: (Object _) {}));
-  }
+  RemoteLinkRemoteClient(this.device, {required this.onStatus});
 
   final TrustedPc device;
-  int? savedConnectionMs;
-  int? savedAuthenticationMs;
-  int? savedSessionMs;
   final void Function(String) onStatus;
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8);
@@ -51,7 +45,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   bool _samplingVideo = false;
   final _screenStatus = ValueNotifier<String>('Request live screen');
   final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
+  final ValueNotifier<bool> _presentationLaser = ValueNotifier(false);
   final Map<String, Completer<bool>> _pendingPowerResults = {};
+  final Map<String, Completer<bool>> _pendingPresentationResults = {};
   StreamSubscription<dynamic>? _signalSubscription;
   Timer? _heartbeat;
   Stopwatch? _ping;
@@ -93,6 +89,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   ValueListenable<bool> get screenShareActive => _screenShareActive;
 
   @override
+  ValueListenable<bool> get presentationLaser => _presentationLaser;
+
+  @override
   Future<bool> requestSleep() async {
     if (!connected) return false;
     final requestId = List<int>.generate(
@@ -122,9 +121,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return {
       'transport': 'WebRTC (${_path ?? 'negotiating'})',
       'connected': connected,
-      'savedConnectionMs': savedConnectionMs,
-      'savedAuthenticationMs': savedAuthenticationMs,
-      'savedSessionMs': savedSessionMs,
       'video': _screenStatus.value,
       'firstFrameMs': _firstFrameMs,
       ..._videoStats,
@@ -207,7 +203,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   }
 
   Future<void> connect() async {
-    final elapsed = Stopwatch()..start();
     final origin = device.remoteOrigin;
     final pcId = device.remotePcId;
     final pcKey = device.remotePcKey;
@@ -227,7 +222,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Authenticating with RemoteLink…');
     final phoneCredential = await _authenticatePhone(origin, pcId, device.id);
-    savedAuthenticationMs = elapsed.elapsedMilliseconds;
     final created = await _request(
       origin,
       '/v1/connections/$pcId',
@@ -242,8 +236,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Waiting for your PC…');
     Map<String, dynamic>? session;
-    final waitForPc = Stopwatch()..start();
-    while (!_closed && waitForPc.elapsed < const Duration(seconds: 18)) {
+    for (var i = 0; i < 80 && !_closed; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
       final pending = await _request(
         origin,
@@ -286,9 +279,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Negotiating secure WebRTC connection…');
     await _negotiate(origin, token);
-    await _ready.future.timeout(const Duration(seconds: 20));
-    if (_closed) return;
-    savedSessionMs = elapsed.elapsedMilliseconds;
+    await _ready.future.timeout(const Duration(seconds: 30));
     _heartbeat = Timer.periodic(const Duration(seconds: 4), (_) {
       if (_closed) return;
       if (_screenSourceApproved) unawaited(_sampleVideo());
@@ -301,11 +292,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         _ping = Stopwatch()..start();
       }
     });
-    unawaited(
-      _selectedPath().then((path) {
-        if (!_closed) _path = path;
-      }),
-    );
+    _path = await _selectedPath();
     onStatus('Connected remotely to ${device.name}.');
   }
 
@@ -379,17 +366,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       'iceServers': servers,
       'sdpSemantics': 'unified-plan',
     });
-    if (_closed) {
-      await peer.dispose();
-      return;
-    }
     _peer = peer;
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
-    if (_closed) {
-      await renderer.dispose();
-      return;
-    }
     _screenRenderer = renderer;
     renderer.onFirstFrameRendered = () {
       if (_closed || !_screenSourceApproved || renderer.srcObject == null) {
@@ -422,21 +401,13 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       'remotelink.v1',
       RTCDataChannelInit()..ordered = true,
     );
-    if (_closed) {
-      await reliable.close();
-      return;
-    }
-    _input = reliable;
     final motion = await peer.createDataChannel(
       'remotelink.motion.v1',
       RTCDataChannelInit()
         ..ordered = false
         ..maxRetransmitTime = 100,
     );
-    if (_closed) {
-      await motion.close();
-      return;
-    }
+    _input = reliable;
     _motion = motion;
     _attach(reliable, true);
     _attach(motion, false);
@@ -451,16 +422,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       origin,
       '$roomPath/signal',
     ).replace(scheme: 'wss');
-    final signal = await WebSocket.connect(
+    _signal = await WebSocket.connect(
       socketUri.toString(),
       protocols: ['remotelink.signal.v1', 'ticket.$ticket'],
-      customClient: _http,
+      headers: {'Origin': Uri.parse(origin).origin},
     ).timeout(const Duration(seconds: 10));
-    if (_closed) {
-      await signal.close();
-      return;
-    }
-    _signal = signal;
     peer.onIceCandidate = (candidate) {
       final map = candidate.toMap() as Map<String, dynamic>;
       if (candidate.candidate == null) return;
@@ -483,9 +449,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       },
       onError: (Object error) {
         if (!_ready.isCompleted) _ready.completeError(error);
-        if (!_authorized && !_closed) {
-          onStatus('Remote signaling connection failed.');
-        }
+        onStatus('Remote signaling connection failed.');
       },
       onDone: () {
         if (!_closed && !_ready.isCompleted) {
@@ -616,6 +580,31 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
             _pendingPowerResults
                 .remove(id)
                 ?.complete(decoded['status'] == 'accepted');
+          }
+        } else if (decoded['type'] == 'present-result') {
+          final rejectedId = decoded['requestId'];
+          if (rejectedId is String && decoded['status'] == 'rejected') {
+            _pendingPresentationResults
+                .remove(rejectedId)
+                ?.completeError(
+                  StateError(
+                    decoded['error'] is String
+                        ? decoded['error'] as String
+                        : 'PowerPoint could not perform that action.',
+                  ),
+                );
+          }
+          if (decoded['laser'] is bool) {
+            _presentationLaser.value = decoded['laser'] as bool;
+          }
+          final id = decoded['requestId'];
+          if (id is String) {
+            _pendingPresentationResults
+                .remove(id)
+                ?.complete(decoded['status'] == 'accepted');
+          }
+          if (decoded['status'] == 'rejected' && decoded['error'] is String) {
+            onStatus(decoded['error'] as String);
           }
         }
       } on FormatException {
@@ -797,6 +786,48 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return true;
   }
 
+  @override
+  Future<bool> sendPresentation(String action) async {
+    if (!connected) return false;
+    final id = List<int>.generate(
+      16,
+      (_) => Random.secure().nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    final result = Completer<bool>();
+    _pendingPresentationResults[id] = result;
+    if (!send('present', {'action': action, 'requestId': id})) {
+      _pendingPresentationResults.remove(id);
+      return false;
+    }
+    try {
+      return await result.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      return false;
+    } finally {
+      _pendingPresentationResults.remove(id);
+    }
+  }
+
+  @override
+  void sendLaserPosition(int x, int y) {
+    if (_closed || x < 0 || x > 1000 || y < 0 || y > 1000) return;
+    final payload = jsonEncode({
+      'v': 1,
+      'type': 'laser-position',
+      'x': x,
+      'y': y,
+    });
+    final channel = _motion?.state == RTCDataChannelState.RTCDataChannelOpen
+        ? _motion
+        : _input?.state == RTCDataChannelState.RTCDataChannelOpen
+        ? _input
+        : null;
+    if (channel == null || (channel.bufferedAmount ?? 2048) >= 1024) return;
+    unawaited(
+      channel.send(RTCDataChannelMessage(payload)).catchError((Object _) {}),
+    );
+  }
+
   Future<void> _sampleVideo() async {
     if (_samplingVideo || _closed) return;
     final peer = _peer;
@@ -961,10 +992,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _heartbeat?.cancel();
     _screenDeadline?.cancel();
     _screenGeneration++;
-    if (!_ready.isCompleted) {
-      _ready.completeError(StateError('Remote session closed.'));
-    }
-    _http.close(force: true);
     await _signalSubscription?.cancel();
     await _signal?.close();
     await _input?.close();
@@ -977,9 +1004,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     await _peer?.dispose();
     _screenShareActive.dispose();
     _screenStatus.dispose();
+    _presentationLaser.dispose();
     for (final result in _pendingPowerResults.values) {
       if (!result.isCompleted) result.complete(false);
     }
     _pendingPowerResults.clear();
+    for (final result in _pendingPresentationResults.values) {
+      if (!result.isCompleted) result.complete(false);
+    }
+    _pendingPresentationResults.clear();
+    _http.close(force: true);
+    if (!_ready.isCompleted) {
+      _ready.completeError(StateError('Remote session closed.'));
+    }
   }
 }

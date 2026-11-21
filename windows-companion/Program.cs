@@ -111,7 +111,7 @@ string pauseMarker = settings["PauseMarkerPath"] ?? Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "control-paused");
 var pairing = new Pairing(File.Exists(pauseMarker));
 var devices = new DeviceStore(settings["DeviceStorePath"]);
-using var httpsFallback = new HttpsControlFallback(pairing, WindowsInput.TrySend, Console.WriteLine);
+using var httpsFallback = new HttpsControlFallback(pairing, Console.WriteLine);
 const string pendingCookie = "remotelink_pending";
 const string sessionCookie = "remotelink_session";
 

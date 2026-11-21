@@ -10,19 +10,20 @@ internal sealed class HttpsControlFallback : IDisposable
 {
     private readonly Lock gate = new();
     private readonly Pairing pairing;
-    private readonly Func<InputCommand, bool> send;
     private readonly Action<string> report;
     private readonly Timer timer;
+    private readonly Func<InputCommand, bool>? applyInput;
     private CancellationTokenSource? lease;
     private ControlInputSession? input;
+    private PresentationInput? presentation;
     private byte[]? credentialHash;
     private DateTimeOffset lastActivity;
 
-    public HttpsControlFallback(Pairing pairing, Func<InputCommand, bool> send, Action<string> report)
+    public HttpsControlFallback(Pairing pairing, Action<string> report, Func<InputCommand, bool>? applyInput = null)
     {
         this.pairing = pairing;
-        this.send = send;
         this.report = report;
+        this.applyInput = applyInput;
         timer = new Timer(_ => { lock (gate) Expire(); }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
     }
 
@@ -36,8 +37,10 @@ internal sealed class HttpsControlFallback : IDisposable
             if (current is null) return false;
             lease = current;
             credentialHash = Hash(credential!);
+            presentation = new PresentationInput();
+            var presenter = presentation;
             input = new ControlInputSession(
-                command => pairing.Apply(current, () => send(command)),
+                command => pairing.Apply(current, () => applyInput?.Invoke(command) ?? presenter.TrySend(command)),
                 requestId => pairing.ApplySleep(current, requestId, WindowsPower.TryScheduleSleep));
             lastActivity = DateTimeOffset.UtcNow;
             report("Phone connected over HTTPS fallback.");
@@ -77,6 +80,8 @@ internal sealed class HttpsControlFallback : IDisposable
         pairing.Release(lease);
         lease = null;
         input = null;
+        presentation?.Dispose();
+        presentation = null;
         credentialHash = null;
         report("Phone disconnected from HTTPS fallback.");
     }

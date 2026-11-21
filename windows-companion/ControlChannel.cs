@@ -22,8 +22,9 @@ internal static class ControlChannel
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, context.RequestAborted);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
             var buffer = new byte[4096];
+            using var presentation = new PresentationInput();
             var input = new ControlInputSession(
-                command => pairing.Apply(lease, () => WindowsInput.TrySend(command)),
+                command => pairing.Apply(lease, () => presentation.TrySend(command)),
                 requestId => pairing.ApplySleep(lease, requestId, WindowsPower.TryScheduleSleep));
             await socket.SendAsync(Ready.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
             readySent = true;
@@ -55,8 +56,11 @@ internal static class ControlChannel
                 } while (!result.EndOfMessage);
 
                 var message = buffer.AsMemory(0, used);
-                bool isSleep = InputCommand.TryParse(message, out var parsed) && parsed.Kind == InputKind.Sleep;
-                switch (input.Receive(message))
+                bool parsedOk = InputCommand.TryParse(message, out var parsed);
+                bool isSleep = parsedOk && parsed.Kind == InputKind.Sleep;
+                bool isPresent = parsedOk && parsed.Kind == InputKind.Presentation;
+                var receive = input.Receive(message);
+                switch (receive)
                 {
                     case InputResult.Pong:
                         deadline.CancelAfter(TimeSpan.FromSeconds(12));
@@ -91,6 +95,25 @@ internal static class ControlChannel
                             v = 1, type = "power-result", requestId = parsed.RequestId, status = "rejected"
                         });
                         await socket.SendAsync(rejected.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
+                        break;
+                    case InputResult.Accepted when isPresent:
+                    case InputResult.InputUnavailable when isPresent:
+                        var presentState = OperatingSystem.IsWindows()
+                            ? PresentationController.LastStatus
+                            : new PresentationStatus(false, false, 0, "Presentation mode requires Windows.");
+                        var presentResult = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            v = 1,
+                            type = "present-result",
+                            requestId = parsed.RequestId,
+                            action = parsed.Value,
+                            status = receive == InputResult.Accepted ? "accepted" : "rejected",
+                            running = presentState.Running,
+                            laser = presentState.Laser,
+                            slide = presentState.Slide,
+                            error = presentState.Error
+                        });
+                        await socket.SendAsync(presentResult.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
                         break;
                     case InputResult.InputUnavailable when !deadline.IsCancellationRequested:
                         await socket.SendAsync(InputUnavailable.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);

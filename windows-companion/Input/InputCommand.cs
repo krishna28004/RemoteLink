@@ -3,11 +3,18 @@ using System.Text.RegularExpressions;
 
 namespace RemoteLink.Companion.Input;
 
-internal enum InputKind { Move, Click, Scroll, Text, Key, Sleep }
+internal enum InputKind { Move, Click, Scroll, Text, Key, Sleep, Presentation, LaserPosition }
 
 internal readonly record struct InputCommand(
     InputKind Kind, int X = 0, int Y = 0, string Value = "", string RequestId = "")
 {
+    private static readonly HashSet<string> PresentationActions = new(StringComparer.Ordinal)
+    {
+        "next", "previous", "laser", "laser-on", "laser-off", "start", "end", "stop"
+    };
+
+    internal static bool IsPresentationAction(string action) => PresentationActions.Contains(action);
+
     private static readonly HashSet<string> Keys = new(StringComparer.Ordinal)
     {
         "Enter", "Backspace", "Escape", "Tab", "Delete",
@@ -69,6 +76,18 @@ internal readonly record struct InputCommand(
                 case "sleep" when fields.Count == 3 &&
                     Regex.IsMatch(ReadString(fields, "requestId"), "^[A-Fa-f0-9]{32}$"):
                     command = new(InputKind.Sleep, RequestId: ReadString(fields, "requestId").ToLowerInvariant());
+                    return true;
+                case "present" when fields.Count == 4 &&
+                    IsPresentationAction(ReadString(fields, "action")) &&
+                    Regex.IsMatch(ReadString(fields, "requestId"), "^[A-Fa-f0-9]{32}$"):
+                    command = new(InputKind.Presentation, Value: ReadString(fields, "action"),
+                        RequestId: ReadString(fields, "requestId").ToLowerInvariant());
+                    return true;
+                case "laser-position" when fields.Count == 4
+                    && ReadNumber(fields, "x", 1000, out int laserX)
+                    && ReadNumber(fields, "y", 1000, out int laserY)
+                    && laserX >= 0 && laserY >= 0:
+                    command = new(InputKind.LaserPosition, laserX, laserY);
                     return true;
                 default:
                     return false;

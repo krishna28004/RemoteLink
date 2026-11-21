@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added **Presentation mode** for PowerPoint: an always-on-top Windows clicker from the tray menu plus a phone panel with Previous, Next, start/end show and a laser-pointer toggle. PowerPoint is controlled through its COM automation model (`LaserPointerEnabled`), so no keyboard focus stealing is required. The phone uses the same authenticated control channel and the PC input lease; results are returned as `present-result`. Android version `0.3.0+12`.
 - Fixed the WebRTC pilot failing through a surviving old Quick Tunnel address: the signaling socket now accepts the request's own host as an origin, the CSP allows that host, and the launcher stops stale RemoteLink tunnel processes. The browser page was confirmed to join, show its room code, and open the signaling WebSocket; stale-host handshakes changed from HTTP 403 to 401 (ticket check only). Android now falls back to the saved LAN route after any remote WebRTC/signaling failure, and the tray preview is resizable and has a copy-link button.
 - Android validation package is now `0.2.9+11`.
 - The WebRTC pilot launcher now stops a previous RemoteLink tray, signaling service, controller tunnel and signal tunnel before starting. Re-running `Start RemoteLink.cmd` no longer fails with “Port 5090 is already in use”; it cleanly replaces the previous pilot. This also frees ports 5080/5090 when the launcher previously died without cleaning up.
@@ -71,11 +72,3 @@
 - The tray now saves the existing LAN certificate password with DPAPI after one entry so secure LAN mode can start without repeated password prompts.
 - Added an opt-in Windows sign-in startup toggle, bounded host crash recovery, pause/resume controls, and network-change handling.
 - Added certificate name and validity checks, explicit consent for unencrypted LAN preview, and a completed local security review.
-
-## 0.2.10 development candidate
-
-- Prefer certificate-pinned LAN for ordinary saved-PC control when a private IPv4 address is available. Preserve the saved public controller and native WebRTC routes.
-- Bound transport attempts, close failed clients before switching, and cap automatic reconnect with jitter.
-- Add a separate WebRTC connection action for Screen View and record connection timing in diagnostics.
-- Restrict browser signaling to configured origins and retain the mandatory one-use ticket for native clients.
-- Add a reproducible loopback staging check and product milestone documentation.

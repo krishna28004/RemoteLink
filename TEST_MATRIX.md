@@ -48,3 +48,31 @@ Automated source/loopback checks are not substitutes for the external network an
 
 Flutter analysis passed and all 16 tests passed. The tray and signaling release builds passed with no warnings or errors. Windows protocol, DPAPI device store, registry, browser-origin allowlist and authenticated signaling checks passed. This does not validate a physical handset on the new candidate.
 The 0.2.10 ARM64 APK built successfully and matched the prior preview signing certificate. Current physical installation, sign-in and connection tests remain open.
+
+## Standalone tray and Presentation Mode, 21 November 2026
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Private HTTPS and managed trust | PASS - automated on Windows | Schannel completed TLS with the saved QR certificate authority after the leaf changed to a new IP. The existing device tests covered signed challenges, replay, revocation and duplicate leases. The phone still needs a current address. |
+| Windows sign-in startup and first QR scan with the new tray | NOT TESTED on a physical paired session | An older tray was active. Close it before starting the new executable. Sign out and back in to check the current Windows startup preference. |
+| Saved Quick Tunnel startup route | PASS - automated | Ordinary reconnect puts the existing input route first. An explicit desktop-view request still tries WebRTC first. The time saved has not been measured on a phone. |
+| Start, Next, Previous and End in PowerPoint | PASS - actual desktop input | Production Windows input opened a blank slideshow, advanced to slide 2, returned to slide 1 and separately closed an active show. It rejected input while Chrome or the PowerPoint editor lacked the required focus for the action. |
+| Presentation command authorization and Android button behavior | PASS - automated | Windows checked the ordered route, foreground policy and duplicate IDs. The Flutter widget waits for an acknowledgement and ignores repeated taps while a command is pending. |
+| Presentation from a connected Android phone | NOT TESTED | No handset appeared in ADB. |
+| Presentation laser and unattended cellular reconnect after a Quick Tunnel restart | PENDING | Laser needs implementation. Unattended cellular reconnect needs a stable service address. |
+
+Flutter analysis and all 18 Flutter tests passed. The Windows companion and standalone tray Release publish passed. Windows protocol and device-store checks passed.
+
+## Presentation laser validation
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Open and navigate a slide show from the Windows input implementation | PASS - actual PowerPoint | Start opened slide 1, Next reached slide 2, Previous returned to slide 1 and End closed the show. |
+| Toggle the native laser and aim | PASS - actual PowerPoint | PowerPoint reported that the laser was enabled. Two normalized coordinates moved the cursor on the slide show. Turning the laser off cleared PowerPoint's laser state and blocked further aiming. |
+| Laser focus guard and session teardown | PASS - actual PowerPoint | Enabling in the editor was rejected. Closing the active Windows input session restored the arrow while the slide show was in front. |
+| Android presentation and aiming pad | PASS - automated | Flutter verifies that awaiting acknowledgement blocks duplicate slide commands, the pad waits for Windows confirmation, and the switch and drag send the expected actions. |
+| Laser capability and toggle acknowledgement over WebSocket | PASS - automated | An isolated approved session advertised the capability and acknowledged its laser-off command. Pairing, heartbeat, reconnect and revocation also passed. |
+| Physical Android-to-PowerPoint session | NOT TESTED | No Android device was available over ADB. |
+| Multi-monitor Presenter View and mixed DPI | NOT TESTED | A foreground full-screen PowerPoint slide show was used for the live test. |
+
+Android 0.2.12+14 and the Windows standalone tray both support the laser. Flutter analysis and all 19 Flutter tests passed.

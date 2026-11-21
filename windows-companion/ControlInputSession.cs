@@ -3,7 +3,7 @@ using RemoteLink.Companion.Input;
 
 namespace RemoteLink.Companion;
 
-internal enum InputResult { Accepted, Pong, InputUnavailable, Invalid, RateLimited }
+internal enum InputResult { Accepted, Pong, Ignored, InputUnavailable, Invalid, RateLimited }
 
 // The transport owns the approved lease and passes a callback that checks it before sending input.
 // Calls from multiple ingress channels share the same rate limits.
@@ -16,6 +16,8 @@ internal sealed class ControlInputSession(
     private int messages;
     private int discrete;
     private bool unavailableReported;
+    private readonly Dictionary<string, InputResult> presentationResults = new(StringComparer.Ordinal);
+    private readonly Queue<string> presentationHistory = new();
     private long acceptedEvents;
     private long acceptedMoves;
     private double lastApplyMilliseconds;
@@ -41,9 +43,24 @@ internal sealed class ControlInputSession(
             if (!motionOnly && message.Span.SequenceEqual("""{"v":1,"type":"ping"}"""u8))
                 return InputResult.Pong;
             if (!InputCommand.TryParse(message, out var command)) return InputResult.Invalid;
-            if (motionOnly && command.Kind != InputKind.Move) return InputResult.Invalid;
+            if (motionOnly && command.Kind is not (InputKind.Move or InputKind.LaserPosition))
+                return InputResult.Invalid;
+            if (command.Kind == InputKind.LaserPosition)
+                return apply(command) ? InputResult.Accepted : InputResult.Ignored;
             if (command.Kind is not InputKind.Move and not InputKind.Scroll && ++discrete > 30)
                 return InputResult.RateLimited;
+
+            if (command.Kind == InputKind.Presentation)
+            {
+                if (presentationResults.TryGetValue(command.RequestId, out var previous)) return previous;
+                var result = apply(command) ? InputResult.Accepted : InputResult.InputUnavailable;
+                if (presentationHistory.Count >= 128)
+                    presentationResults.Remove(presentationHistory.Dequeue());
+                presentationHistory.Enqueue(command.RequestId);
+                presentationResults.Add(command.RequestId, result);
+                if (result == InputResult.Accepted) acceptedEvents++;
+                return result;
+            }
 
             var started = Stopwatch.GetTimestamp();
             var accepted = command.Kind == InputKind.Sleep

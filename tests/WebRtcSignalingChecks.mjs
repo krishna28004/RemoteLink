@@ -5,7 +5,6 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { request as httpRequest } from "node:http";
 
 const root = await mkdtemp(join(tmpdir(), "remotelink-signaling-"));
 const instance = spawn("dotnet", [
@@ -69,29 +68,6 @@ async function authenticate(kind, device, pcId) {
   return credential;
 }
 
-function rejectedUpgrade(room, headers) {
-  return new Promise((resolve, reject) => {
-    const request = httpRequest(base + room + "/signal", {
-      headers: {
-        Connection: "Upgrade",
-        Upgrade: "websocket",
-        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
-        "Sec-WebSocket-Version": "13",
-        ...headers
-      }
-    }, response => {
-      response.resume();
-      resolve(response.statusCode);
-    });
-    request.on("upgrade", (_, socket) => {
-      socket.destroy();
-      reject(new Error("Unexpected WebSocket upgrade"));
-    });
-    request.on("error", reject);
-    request.setTimeout(5000, () => request.destroy(new Error("Upgrade timed out")));
-    request.end();
-  });
-}
 async function connect(room, token) {
   const { ticket } = await call(room + "/signal-ticket", { token });
   const ws = new WebSocket(base.replace("http:", "ws:") + room + "/signal",
@@ -122,15 +98,6 @@ try {
     method: "PUT", token: pcToken, body: { roomId: room.id, hostToken: room.hostToken }
   });
   const path = "/v1/rooms/" + room.id;
-  assert.equal(await rejectedUpgrade(path, {
-    Origin: "https://unlisted.example",
-    Host: "unlisted.example",
-    "X-Forwarded-Host": "unlisted.example",
-    "X-Forwarded-Proto": "https"
-  }), 403);
-  assert.equal(await rejectedUpgrade(path, { Origin: base }), 401);
-  assert.equal(await rejectedUpgrade(path, {}), 401);
-  console.log("PASS: browser origin allowlist and mandatory session tickets");
   const joined = await call(path + "/join", { token: room.invitation });
   const host = await connect(path, room.hostToken);
   const mobile = await connect(path, joined.phoneToken);

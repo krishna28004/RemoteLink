@@ -1,9 +1,19 @@
-RemoteLink preview setup
+RemoteLink setup
 
-1. Install RemoteLink Android.apk over the existing app. Keep your app data.
-2. Exit any older RemoteLink window and tray app on Windows. Open Start RemoteLink.cmd and leave its window running.
-3. Open your saved PC on the phone. If the launcher started a new temporary address, scan the current Pair Device QR in the Windows tray and approve the phone.
-4. For optional video, tap Connect for screen view if shown. When Request live screen appears, tap it. On Windows, click Share this PC screen and choose a display or window.
-5. The phone shows Live desktop after the first video frame. Stop sharing from either device when finished.
+Same Wi-Fi, with no command window
 
-For the first video test, put both devices on the same Wi-Fi. Keep Windows awake and signed in. The temporary pilot can need a fresh QR after restart because its addresses change.
+1. Exit the old RemoteLink pilot from the system tray and close its command window.
+2. Open Windows\RemoteLink.Tray.exe from this setup folder. Keep its companion folder beside it. This preview uses the .NET 10 runtimes already installed on the development PC.
+3. Install RemoteLink Android.apk over the existing phone app. Keep the app data.
+4. With both devices on the same private Wi-Fi, open the RemoteLink tray icon near the Windows clock, select Pair Device, scan the QR inside RemoteLink on the phone, and approve it on the PC.
+5. Reopen the phone app to reconnect to the saved PC. The Windows tray starts at Windows sign-in by default. Pair Device is for first setup or changing connection addresses. If Windows Firewall asks, only allow access on private networks.
+
+Presentation Mode
+
+Open a PowerPoint deck on the PC and keep it in front. In the connected phone app, open the menu and select Presentation Mode. Use Start Slide Show, Previous, Next, or End Slide Show. With the Windows slide show in front, turn on Laser pointer and drag on the aiming pad. Turn it off to restore the arrow.
+
+Temporary mobile-data and Desktop View pilot
+
+Start RemoteLink.cmd is the optional developer pilot. Exit the standalone tray first. The pilot needs Cloudflare Tunnel, .NET 10 SDK, and its running command window. Its addresses can change after shutdown. Use its current pairing QR if the saved addresses no longer work.
+
+For video, tap Connect for screen view if shown, then Request live screen. On Windows, click Share this PC screen and choose a display or window. Sharing is live once the phone displays the first frame. Keep Windows awake and signed in.

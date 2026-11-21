@@ -15,11 +15,14 @@ abstract interface class RemoteLinkInputClient {
   RTCVideoRenderer? get screenRenderer;
   ValueListenable<bool> get screenShareActive;
   ValueListenable<String> get screenStatus;
+  ValueListenable<bool> get presentationLaser;
   Map<String, Object?> get diagnostics;
   void recordPointerSample();
   void recordFrameDelay(double delayMs);
   void recordPointerFrame({required int coalesced, required bool sent});
   bool send(String type, [Map<String, Object?> fields = const {}]);
+  Future<bool> sendPresentation(String action);
+  void sendLaserPosition(int x, int y);
   Future<bool> requestSleep();
   bool requestScreenShare();
   bool stopScreenShare();
@@ -44,9 +47,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   @override
   ValueListenable<String> get screenStatus => _screenStatus;
   String? remoteFailure;
-  int? savedConnectionMs;
-  int? savedAuthenticationMs;
-  int? savedSessionMs;
   final PairingLink link;
   void Function(String) onStatus;
   late final HttpClient _http;
@@ -59,7 +59,9 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   final List<double> _rttSamples = [];
   final List<double> _frameDelaySamples = [];
   final Map<String, Completer<bool>> _pendingPowerResults = {};
+  final Map<String, Completer<bool>> _pendingPresentationResults = {};
   final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
+  final ValueNotifier<bool> _presentationLaser = ValueNotifier(false);
   int _pointerGenerated = 0;
   int _pointerSent = 0;
   int _pointerCoalesced = 0;
@@ -87,6 +89,9 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   ValueListenable<bool> get screenShareActive => _screenShareActive;
 
   @override
+  ValueListenable<bool> get presentationLaser => _presentationLaser;
+
+  @override
   Map<String, Object?> get diagnostics {
     final samples = List<double>.of(_rttSamples)..sort();
     double percentile(double fraction) => samples.isEmpty
@@ -95,9 +100,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     return {
       'transport': _transport,
       'remoteFailure': remoteFailure,
-      'savedConnectionMs': savedConnectionMs,
-      'savedAuthenticationMs': savedAuthenticationMs,
-      'savedSessionMs': savedSessionMs,
       'connected': connected,
       'pointerGenerated': _pointerGenerated,
       'pointerSent': _pointerSent,
@@ -154,7 +156,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   }) async {
     if (_closed) throw StateError('Connection closed.');
     final request = await _http.postUrl(link.origin.resolve(path));
-    request.followRedirects = false;
     request.headers.set('Origin', link.origin.origin);
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
     if (cookie != null) request.headers.set(HttpHeaders.cookieHeader, cookie);
@@ -277,10 +278,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       },
       customClient: _http,
     ).timeout(const Duration(seconds: 8));
-    if (_closed) {
-      await socket.close();
-      throw StateError('Connection closed.');
-    }
     _socket = socket;
     _transport = 'WebSocket';
     final ready = Completer<void>();
@@ -320,6 +317,31 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
                     .remove(id)
                     ?.complete(message['status'] == 'accepted');
               }
+            case 'present-result':
+              if (message['laser'] is bool) {
+                _presentationLaser.value = message['laser'] as bool;
+              }
+              final presentId = message['requestId'];
+              if (presentId is String && message['status'] == 'rejected') {
+                _pendingPresentationResults
+                    .remove(presentId)
+                    ?.completeError(
+                      StateError(
+                        message['error'] is String
+                            ? message['error'] as String
+                            : 'PowerPoint could not perform that action.',
+                      ),
+                    );
+              }
+              if (presentId is String) {
+                _pendingPresentationResults
+                    .remove(presentId)
+                    ?.complete(message['status'] == 'accepted');
+              }
+              if (message['status'] == 'rejected' &&
+                  message['error'] is String) {
+                onStatus(message['error'] as String);
+              }
           }
         } on FormatException {
           onStatus('PC sent an invalid control message.');
@@ -347,7 +369,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       cancelOnError: true,
     );
     await ready.future.timeout(const Duration(seconds: 8));
-    if (_closed) return;
     _heartbeat = Timer.periodic(const Duration(seconds: 2), (_) {
       final lastPong = _lastPong;
       if (lastPong == null ||
@@ -375,6 +396,34 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     } on WebSocketException {
       return false;
     }
+  }
+
+  @override
+  Future<bool> sendPresentation(String action) async {
+    if (!connected) return false;
+    final id = List<int>.generate(
+      16,
+      (_) => Random.secure().nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    final result = Completer<bool>();
+    _pendingPresentationResults[id] = result;
+    if (!send('present', {'action': action, 'requestId': id})) {
+      _pendingPresentationResults.remove(id);
+      return false;
+    }
+    try {
+      return await result.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      return false;
+    } finally {
+      _pendingPresentationResults.remove(id);
+    }
+  }
+
+  @override
+  void sendLaserPosition(int x, int y) {
+    if (x < 0 || x > 1000 || y < 0 || y > 1000) return;
+    send('laser-position', {'x': x, 'y': y});
   }
 
   @override
@@ -411,14 +460,19 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
-    _http.close(force: true);
     await _socket?.close();
     for (final result in _pendingPowerResults.values) {
       if (!result.isCompleted) result.complete(false);
     }
     _pendingPowerResults.clear();
+    for (final result in _pendingPresentationResults.values) {
+      if (!result.isCompleted) result.complete(false);
+    }
+    _pendingPresentationResults.clear();
+    _http.close(force: true);
     _screenShareActive.dispose();
     _screenStatus.dispose();
+    _presentationLaser.dispose();
     _session = null;
     _pendingCookie = null;
     _transport = 'Disconnected';

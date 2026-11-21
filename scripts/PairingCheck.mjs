@@ -12,6 +12,7 @@ const dotnet = process.argv[2] ?? "dotnet";
 const port = Number(process.argv[3] ?? 5088);
 const checkWeb = process.argv.includes("--web");
 const checkHttp2 = process.argv.includes("--http2");
+const checkPresentation = process.argv.includes("--presentation");
 const origin = process.env.REMOTELINK_TEST_ORIGIN ?? "http://127.0.0.1:" + port;
 const secure = origin.startsWith("https:");
 const transport = secure ? https : http;
@@ -158,13 +159,16 @@ function expectFrame(socket, initial, pattern, sendPing = false) {
     }
     socket.on("data", append);
     append(Buffer.alloc(0));
-    if (sendPing) {
-      const payload = Buffer.from('{"v":1,"type":"ping"}');
-      const mask = randomBytes(4);
-      const masked = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
-      socket.write(Buffer.concat([Buffer.from([0x81, payload.length | 0x80]), mask, masked]));
-    }
+    if (sendPing) sendControl(socket, { v: 1, type: "ping" });
   });
+}
+
+function sendControl(socket, command) {
+  const payload = Buffer.from(JSON.stringify(command));
+  assert.ok(payload.length <= 125);
+  const mask = randomBytes(4);
+  const masked = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
+  socket.write(Buffer.concat([Buffer.from([0x81, payload.length | 0x80]), mask, masked]));
 }
 
 const post = (path, options = {}) => request(path, { ...options, method: "POST" });
@@ -226,7 +230,18 @@ try {
   const connection = await upgrade(session, origin, ticket);
   socket = connection.socket;
   assert.equal(connection.code, 101);
-  await expectFrame(socket, connection.head, /"type":"ready"/);
+  await expectFrame(socket, connection.head, checkPresentation
+    ? /"type":"ready","presentation":true,"presentationLaser":true/
+    : /"type":"ready"/);
+  if (checkPresentation) {
+    const requestId = randomBytes(16).toString("hex");
+    const result = expectFrame(socket, [], new RegExp(
+      '"type":"presentation-result","requestId":"' + requestId + '","status":"accepted"'));
+    // Turning off an idle laser confirms the command path without touching foreground input.
+    sendControl(socket, { v: 1, type: "presentation", action: "laser-off", requestId });
+    await result;
+    console.log("PASS: approved WebSocket advertised the laser and acknowledged its toggle.");
+  }
   await expectFrame(socket, [], /"type":"pong"/, true);
   const duplicateTicket = (await (await post("/api/v1/control-ticket", { token: browserSession })).json()).ticket;
   assert.equal((await upgrade(session, origin, duplicateTicket)).code, 409);

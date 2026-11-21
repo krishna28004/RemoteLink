@@ -14,6 +14,10 @@ class _InputClient implements RemoteLinkInputClient {
   final flutter.ValueNotifier<bool> screenShareActive = flutter.ValueNotifier(
     false,
   );
+  @override
+  final flutter.ValueNotifier<bool> presentationLaser = flutter.ValueNotifier(
+    false,
+  );
 
   @override
   bool get connected => true;
@@ -25,11 +29,27 @@ class _InputClient implements RemoteLinkInputClient {
   RTCVideoRenderer? get screenRenderer => null;
 
   final commands = <String>[];
+  final presentationActions = <String>[];
+  final laserPositions = <(int, int)>[];
 
   @override
   bool send(String type, [Map<String, Object?> fields = const {}]) {
     commands.add(type);
+    if (type == 'present' && fields['action'] is String) {
+      presentationActions.add(fields['action'] as String);
+    }
     return true;
+  }
+
+  @override
+  Future<bool> sendPresentation(String action) async {
+    presentationActions.add(action);
+    return true;
+  }
+
+  @override
+  void sendLaserPosition(int x, int y) {
+    laserPositions.add((x, y));
   }
 
   @override
@@ -86,5 +106,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     client.screenShareActive.dispose();
     client.screenStatus.dispose();
+    client.presentationLaser.dispose();
+  });
+
+  testWidgets('presentation panel sends slide and laser commands', (
+    tester,
+  ) async {
+    final client = _InputClient();
+    await tester.binding.setSurfaceSize(const Size(400, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PresentationPanel(client: client)),
+      ),
+    );
+
+    await tester.tap(find.text('Next'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Previous'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Laser pointer: Off'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(client.presentationActions, ['next', 'previous', 'laser']);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.screenShareActive.dispose();
+    client.screenStatus.dispose();
+    client.presentationLaser.dispose();
   });
 }

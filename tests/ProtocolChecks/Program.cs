@@ -9,7 +9,12 @@ var valid = new (string Message, InputCommand Expected)[]
     ("""{"v":1,"type":"click","button":"left"}""", new(InputKind.Click, Value: "left")),
     ("""{"v":1,"type":"click","button":"right"}""", new(InputKind.Click, Value: "right")),
     ("""{"v":1,"type":"text","text":"नमस्ते 👋"}""", new(InputKind.Text, Value: "नमस्ते 👋")),
-    ("""{"v":1,"type":"key","key":"F12"}""", new(InputKind.Key, Value: "F12"))
+    ("""{"v":1,"type":"key","key":"F12"}""", new(InputKind.Key, Value: "F12")),
+    ("""{"v":1,"type":"present","action":"next","requestId":"0123456789ABCDEF0123456789ABCDEF"}""",
+        new(InputKind.Presentation, Value: "next", RequestId: "0123456789abcdef0123456789abcdef")),
+    ("""{"v":1,"type":"present","action":"laser-on","requestId":"0123456789ABCDEF0123456789ABCDEF"}""",
+        new(InputKind.Presentation, Value: "laser-on", RequestId: "0123456789abcdef0123456789abcdef")),
+    ("""{"v":1,"type":"laser-position","x":0,"y":1000}""", new(InputKind.LaserPosition, 0, 1000))
 };
 
 foreach (var (message, expected) in valid)
@@ -34,6 +39,12 @@ string[] invalid =
     """{"v":1,"type":"text","text":"\ud800"}""",
     """{"v":1,"type":"text","text":"\u001b"}""",
     """{"v":1,"type":"key","key":"Unmapped"}""",
+    """{"v":1,"type":"present","action":"jump","requestId":"0123456789ABCDEF0123456789ABCDEF"}""",
+    """{"v":1,"type":"present","action":"next"}""",
+    """{"v":1,"type":"present","action":"next","requestId":"not-a-request"}""",
+    """{"v":1,"type":"present","action":"next","requestId":"0123456789ABCDEF0123456789ABCDEF","extra":true}""",
+    """{"v":1,"type":"laser-position","x":1001,"y":0}""",
+    """{"v":1,"type":"laser-position","x":-1,"y":0}""",
     "{\"v\":1,\"type\":\"text\",\"text\":\"" + new string('a', 257) + "\"}",
     new string(' ', 4097)
 ];

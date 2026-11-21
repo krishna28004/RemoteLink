@@ -8,11 +8,14 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../windows-companion/DeviceStore.cs" Link="DeviceStore.cs" />
+    <Compile Include="../../windows-companion/LanTlsIdentity.cs" Link="LanTlsIdentity.cs" />
     <Compile Include="../../windows-companion/Pairing.cs" Link="Pairing.cs" />
     <Compile Include="../../windows-companion/ControlInputSession.cs" Link="ControlInputSession.cs" />
     <Compile Include="../../windows-companion/HttpsControlFallback.cs" Link="HttpsControlFallback.cs" />
     <Compile Include="../../windows-companion/Input/InputCommand.cs" Link="InputCommand.cs" />
     <Compile Include="../../windows-companion/Input/WindowsInput.cs" Link="WindowsInput.cs" />
+    <Compile Include="../../windows-companion/Input/PresentationInput.cs" Link="PresentationInput.cs" />
+    <Compile Include="../../windows-companion/Input/PresentationController.cs" Link="PresentationController.cs" />
     <Compile Include="../../windows-companion/Input/WindowsPower.cs" Link="WindowsPower.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
   </ItemGroup>

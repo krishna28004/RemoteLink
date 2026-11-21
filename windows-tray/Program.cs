@@ -12,6 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using QRCoder;
 using RemoteLink.Companion;
+using RemoteLink.Companion.Input;
 
 namespace RemoteLink.Tray;
 
@@ -20,6 +21,15 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Developer/test entry point: run the presentation clicker without the
+        // tray so two copies can be tested side by side.
+        if (args is ["--presentation"])
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new PresentationForm());
+            return;
+        }
         using var mutex = new Mutex(true, "Local\\RemoteLink.Tray", out bool first);
         if (!first)
         {
@@ -60,6 +70,7 @@ internal sealed class TrayContext : ApplicationContext
     private RemoteInbox? remoteInbox;
     private readonly List<(string Id, string Label)> approvedDevices = [];
     private RemotePilotForm? remoteForm;
+    private PresentationForm? presentationForm;
     private Form? pairingDialog;
     private Process? host;
     private string? url;
@@ -96,6 +107,15 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open RemoteLink", null, (_, _) => Open());
         menu.Items.Add("Remote Access (preview)", null, (_, _) => OpenRemoteAccess());
+        var presentation = new ToolStripMenuItem("Presentation mode");
+        presentation.DropDownItems.Add("Open presentation controls", null, (_, _) => ShowPresentation());
+        presentation.DropDownItems.Add(new ToolStripSeparator());
+        presentation.DropDownItems.Add("Previous slide", null, (_, _) => RunPresentation("previous"));
+        presentation.DropDownItems.Add("Next slide", null, (_, _) => RunPresentation("next"));
+        presentation.DropDownItems.Add("Toggle laser pointer", null, (_, _) => RunPresentation("laser"));
+        presentation.DropDownItems.Add("Start slide show", null, (_, _) => RunPresentation("start"));
+        presentation.DropDownItems.Add("End slide show", null, (_, _) => RunPresentation("stop"));
+        menu.Items.Add(presentation);
         menu.Items.Add("Remote Service Address", null, (_, _) => ConfigureRemoteService());
         menu.Items.Add("Pair Device", null, (_, _) => PairDevice());
         menu.Items.Add("Connection Details", null, (_, _) => ShowConnectionDetails());
@@ -530,6 +550,32 @@ internal sealed class TrayContext : ApplicationContext
 
     private void UpdateScreenSharing(bool active) =>
         icon.Text = active ? "RemoteLink - screen sharing active" : "RemoteLink";
+
+    private void ShowPresentation()
+    {
+        if (presentationForm is { IsDisposed: false })
+        {
+            presentationForm.WindowState = FormWindowState.Normal;
+            presentationForm.Activate();
+            return;
+        }
+        presentationForm = new PresentationForm();
+        presentationForm.FormClosed += (_, _) => presentationForm = null;
+        presentationForm.Show();
+    }
+
+    private async void RunPresentation(string action)
+    {
+        bool accepted = await Task.Run(() => PresentationController.TryRun(action));
+        if (!accepted)
+        {
+            string message = PresentationController.LastStatus.Error ??
+                "Open a PowerPoint slide show and try again.";
+            ShowNotice(message);
+            return;
+        }
+        if (presentationForm is { IsDisposed: false }) presentationForm.RefreshStatus();
+    }
 
     private void PairDevice()
     {

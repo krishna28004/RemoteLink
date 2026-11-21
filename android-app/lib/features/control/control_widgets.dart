@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -99,7 +100,6 @@ class ControlSurface extends StatelessWidget {
     required this.pcName,
     required this.sensitivity,
     required this.onPower,
-    this.onConnectVideo,
     required this.onLeftClick,
     required this.onRightClick,
     required this.onKeyboard,
@@ -110,7 +110,6 @@ class ControlSurface extends StatelessWidget {
   final String pcName;
   final double sensitivity;
   final VoidCallback onPower, onLeftClick, onRightClick, onKeyboard;
-  final VoidCallback? onConnectVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -131,11 +130,7 @@ class ControlSurface extends StatelessWidget {
         ),
       ),
     );
-    final preview = DesktopPreviewPanel(
-      key: ObjectKey(client),
-      client: client,
-      onConnectVideo: onConnectVideo,
-    );
+    final preview = DesktopPreviewPanel(key: ObjectKey(client), client: client);
     final pad = Touchpad(
       key: ObjectKey(client),
       client: client,
@@ -253,12 +248,7 @@ class _ControlButton extends StatelessWidget {
 }
 
 class DesktopPreviewPanel extends StatelessWidget {
-  const DesktopPreviewPanel({
-    required this.client,
-    this.onConnectVideo,
-    super.key,
-  });
-  final VoidCallback? onConnectVideo;
+  const DesktopPreviewPanel({required this.client, super.key});
 
   final RemoteLinkInputClient client;
 
@@ -292,19 +282,11 @@ class DesktopPreviewPanel extends StatelessWidget {
                           ? Icons.cast
                           : Icons.monitor_outlined,
                     ),
-                    label: Text(
-                      !client.supportsScreenShare && onConnectVideo != null
-                          ? 'Connect for screen view'
-                          : status,
-                    ),
+                    label: Text(status),
                     onPressed: status.endsWith("…")
                         ? null
                         : () {
                             if (!client.supportsScreenShare) {
-                              if (onConnectVideo != null) {
-                                onConnectVideo!();
-                                return;
-                              }
                               _feedback(
                                 context,
                                 'Video setup: ${client.diagnostics['remoteFailure'] ?? 'This PC is connected over WebSocket.'}',
@@ -481,9 +463,140 @@ class _PowerMenuState extends State<PowerMenu> {
   }
 }
 
+class PresentationPanel extends StatefulWidget {
+  const PresentationPanel({required this.client, super.key});
+
+  final RemoteLinkInputClient client;
+
+  @override
+  State<PresentationPanel> createState() => _PresentationPanelState();
+}
+
+class _PresentationPanelState extends State<PresentationPanel> {
+  bool _sending = false;
+
+  void _send(String action) {
+    if (_sending) return;
+    setState(() => _sending = true);
+    final id = List<int>.generate(
+      16,
+      (_) => Random.secure().nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    final sent = widget.client.send('present', {
+      'action': action,
+      'requestId': id,
+    });
+    if (!sent) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not send the presentation command. Check the connection.',
+          ),
+        ),
+      );
+    }
+    Future<void>.delayed(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _sending = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Presentation mode',
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Controls the PowerPoint slide show running on your PC. Keep the show open on Windows.',
+            style: TextStyle(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(
+                  child: _PresentationButton(
+                    icon: Icons.arrow_back,
+                    label: 'Previous',
+                    onPressed: _sending ? null : () => _send('previous'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _PresentationButton(
+                    icon: Icons.arrow_forward,
+                    label: 'Next',
+                    onPressed: _sending ? null : () => _send('next'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          ValueListenableBuilder<bool>(
+            valueListenable: widget.client.presentationLaser,
+            builder: (context, laser, _) => FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 64)),
+              onPressed: _sending ? null : () => _send('laser'),
+              icon: Icon(laser ? Icons.highlight : Icons.highlight_alt),
+              label: Text(laser ? 'Laser pointer: On' : 'Laser pointer: Off'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _sending ? null : () => _send('start'),
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Start show'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _sending ? null : () => _send('stop'),
+                  icon: const Icon(Icons.stop),
+                  label: const Text('End show'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PresentationButton extends StatelessWidget {
+  const _PresentationButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    style: FilledButton.styleFrom(minimumSize: const Size(0, 72)),
+    onPressed: onPressed,
+    icon: Icon(icon, size: 30),
+    label: Text(label, style: const TextStyle(fontSize: 18)),
+  );
+}
+
 class ConnectionDiagnostics extends StatefulWidget {
   const ConnectionDiagnostics({required this.client, super.key});
-
   final RemoteLinkInputClient client;
 
   @override

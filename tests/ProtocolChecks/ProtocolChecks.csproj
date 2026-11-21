@@ -9,5 +9,6 @@
   <ItemGroup>
     <Compile Include="../../windows-companion/Input/InputCommand.cs" Link="InputCommand.cs" />
     <Compile Include="../../windows-companion/Input/WindowsInput.cs" Link="WindowsInput.cs" />
+    <Compile Include="../../windows-companion/Input/PresentationController.cs" Link="PresentationController.cs" />
   </ItemGroup>
 </Project>

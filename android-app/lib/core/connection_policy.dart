@@ -3,7 +3,8 @@ import 'dart:io';
 enum ConnectionRoute { local, remote, savedController }
 
 /// Prefer a certificate-pinned private address for ordinary input. A public
-/// saved controller may be a temporary tunnel, so try WebRTC before that route.
+/// temporary Quick Tunnel already supports input. Prefer WebRTC for permanent
+/// service routes and explicit video requests.
 List<ConnectionRoute> connectionRoutes(
   Uri controller, {
   required bool hasPrivateCertificate,
@@ -15,7 +16,8 @@ List<ConnectionRoute> connectionRoutes(
       ? ConnectionRoute.local
       : ConnectionRoute.savedController;
   if (!hasRemoteIdentity) return [direct];
-  return privateLan && !preferScreenView
+  final temporaryController = controller.host.endsWith('.trycloudflare.com');
+  return (privateLan || temporaryController) && !preferScreenView
       ? [direct, ConnectionRoute.remote]
       : [ConnectionRoute.remote, direct];
 }

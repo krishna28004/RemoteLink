@@ -1,6 +1,7 @@
 param(
     [string]$Dotnet,
-    [string]$Output
+    [string]$Output,
+    [switch]$Standalone
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,7 +29,7 @@ if ($LASTEXITCODE -ne 0 -or !($sdkVersions | Where-Object { $_ -match '^10\.' })
 
 $companion = Join-Path $output 'companion'
 New-Item -ItemType Directory -Path $companion -Force | Out-Null
-& $Dotnet publish (Join-Path $repository 'windows-companion\RemoteLink.Companion.csproj') -c Release -p:UseAppHost=false -p:NuGetAudit=false --ignore-failed-sources -o $companion
+& $Dotnet publish (Join-Path $repository 'windows-companion\RemoteLink.Companion.csproj') -c Release "-p:UseAppHost=$($Standalone.IsPresent.ToString().ToLowerInvariant())" -p:NuGetAudit=false --ignore-failed-sources -o $companion
 if ($LASTEXITCODE -ne 0) { throw 'Companion publish failed.' }
 & $Dotnet publish (Join-Path $repository 'windows-tray\RemoteLink.Tray.csproj') -c Release -p:NuGetAudit=false --ignore-failed-sources -o $output
 if ($LASTEXITCODE -ne 0) { throw 'Tray publish failed.' }
@@ -37,6 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray publish failed.' }
 # and starts the LAN companion without a console.
 # The release installer will replace this with a runtime prerequisite and app shortcut.
 $target = Join-Path $output 'RemoteLink.Tray.exe'
+if ($Standalone) { Write-Host "Ready: $target"; return }
 $runtime = Split-Path -Parent $Dotnet
 $launcher = Join-Path $output 'Open RemoteLink.vbs'
 $vbs = @"

@@ -37,6 +37,25 @@ void main() {
     );
   });
 
+  test(
+    'Quick Tunnel input starts on the saved controller without a video wait',
+    () {
+      final endpoint = Uri.parse('https://preview.trycloudflare.com');
+      for (final video in [false, true]) {
+        expect(
+          connectionRoutes(
+            endpoint,
+            hasPrivateCertificate: false,
+            hasRemoteIdentity: true,
+            preferScreenView: video,
+          ),
+          video
+              ? [ConnectionRoute.remote, ConnectionRoute.savedController]
+              : [ConnectionRoute.savedController, ConnectionRoute.remote],
+        );
+      }
+    },
+  );
   test('existing LAN-only entries still connect locally', () {
     expect(
       connectionRoutes(

@@ -45,6 +45,7 @@ internal sealed class RemotePilotForm : Form
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "control-paused");
     private CancellationTokenSource? lease;
     private ControlInputSession? input;
+    private PresentationInput? presentationInput;
     private DateTimeOffset expires;
     private long lastHeartbeat;
     private string? expectedCode;
@@ -464,9 +465,29 @@ internal sealed class RemotePilotForm : Form
 
         var payload = Encoding.UTF8.GetBytes(frame[2..]);
         InputCommand command = default;
-        bool sleepCommand = frame[0] == 'r' && InputCommand.TryParse(payload, out command) &&
+        bool parsedCommand = InputCommand.TryParse(payload, out command);
+        bool sleepCommand = frame[0] == 'r' && parsedCommand &&
             command.Kind == InputKind.Sleep;
+        bool presentCommand = frame[0] == 'r' && parsedCommand &&
+            command.Kind == InputKind.Presentation;
         var result = input.Receive(payload, motionOnly: frame[0] == 'm');
+        if (presentCommand)
+        {
+            var presentation = PresentationController.LastStatus;
+            Send(JsonSerializer.Serialize(new
+            {
+                v = 1,
+                type = "present-result",
+                requestId = command.RequestId,
+                action = command.Value,
+                status = result == InputResult.Accepted ? "accepted" : "rejected",
+                running = presentation.Running,
+                laser = presentation.Laser,
+                slide = presentation.Slide,
+                error = presentation.Error
+            }));
+            return;
+        }
         if (sleepCommand)
         {
             Send(JsonSerializer.Serialize(new
@@ -577,8 +598,11 @@ internal sealed class RemotePilotForm : Form
         // its own bounded lifetime after the WebRTC channel is established.
         expires = DateTimeOffset.UtcNow.AddHours(8);
         var approved = lease;
+        presentationInput?.Dispose();
+        var presenter = new PresentationInput();
+        presentationInput = presenter;
         input = new ControlInputSession(command => DateTimeOffset.UtcNow < expires && !File.Exists(pauseFile) &&
-            pairing.Apply(approved, () => WindowsInput.TrySend(command)));
+            pairing.Apply(approved, () => presenter.TrySend(command)));
         lastHeartbeat = Stopwatch.GetTimestamp();
         enable.Enabled = false;
         revoke.Enabled = true;
@@ -603,6 +627,8 @@ internal sealed class RemotePilotForm : Form
         if (lease is not null) pairing.Release(lease);
         lease = null;
         input = null;
+        presentationInput?.Dispose();
+        presentationInput = null;
         stopped.Cancel();
         presenceTimer?.Dispose();
         browser?.Dispose();

@@ -49,10 +49,24 @@ app.Use(async (context, next) =>
     context.Response.Headers.CacheControl = "no-store";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    string signalOrigin = (browserUri.Scheme == "https" ? "wss://" : "ws://") + browserUri.Authority;
+    // A Quick Tunnel hostname can change while older cloudflared processes are
+    // still alive. Allow the page's own origin in addition to the configured
+    // one so an older-but-still-reachable tunnel address remains usable.
+    var webSocketOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        (browserUri.Scheme == "https" ? "wss://" : "ws://") + browserUri.Authority
+    };
+    string requestHost = context.Request.Host.Value ?? string.Empty;
+    if (!string.IsNullOrWhiteSpace(requestHost))
+    {
+        string forwarded = context.Request.Headers["X-Forwarded-Proto"].ToString();
+        bool secure = context.Request.IsHttps || string.Equals(forwarded, "https", StringComparison.OrdinalIgnoreCase) ||
+            browserUri.Scheme == "https";
+        webSocketOrigins.Add((secure ? "wss://" : "ws://") + requestHost);
+    }
     context.Response.Headers.ContentSecurityPolicy =
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; " +
-        "connect-src 'self' " + signalOrigin;
+        "connect-src 'self' " + string.Join(' ', webSocketOrigins);
     if (desktopPilot && context.Request.Headers.Origin.ToString() == desktopOrigin &&
         context.Request.Path.StartsWithSegments("/v1/rooms"))
     {
@@ -265,17 +279,42 @@ app.MapGet("/v1/rooms/{id}/signal", async (string id, HttpContext http) =>
     await SignalSocket.Run(http, connection.Room, connection.Role);
 });
 
-// Native clients omit Origin and still require a one-use room ticket. Browser
-// origins are compared with explicit configuration and the WebView2 origin.
+// Quick Tunnel hostnames are temporary. An older tunnel still pointed at this
+// process is same-origin for its page, so accept the host that actually
+// delivered the request in addition to the configured browser origin. The
+// room ticket still authenticates the socket; this check only blocks unrelated
+// browser origins.
 static bool SignalOriginAllowed(HttpContext http, string browserOrigin, string desktopOrigin, bool desktopPilot)
 {
     var origin = http.Request.Headers.Origin;
     if (origin.Count == 0) return true;
     if (origin.Count != 1) return false;
     string value = origin.ToString();
-    return string.Equals(value, browserOrigin, StringComparison.OrdinalIgnoreCase) ||
-        desktopPilot && string.Equals(value, desktopOrigin, StringComparison.OrdinalIgnoreCase);
+    if (string.Equals(value, browserOrigin, StringComparison.OrdinalIgnoreCase)) return true;
+    if (desktopPilot && string.Equals(value, desktopOrigin, StringComparison.OrdinalIgnoreCase)) return true;
+    if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) ||
+        parsed.UserInfo.Length != 0 || parsed.AbsolutePath != "/" ||
+        parsed.Query.Length != 0 || parsed.Fragment.Length != 0 ||
+        parsed.Scheme is not ("http" or "https")) return false;
+    string? host = RequestHost(http);
+    if (string.IsNullOrEmpty(host) || !string.Equals(parsed.Host, host, StringComparison.OrdinalIgnoreCase)) return false;
+    return parsed.Scheme == "https" || IsLoopbackHost(host);
 }
+
+static string? RequestHost(HttpContext http)
+{
+    if (!string.IsNullOrWhiteSpace(http.Request.Host.Host)) return http.Request.Host.Host;
+    if (http.Request.Headers.TryGetValue("X-Forwarded-Host", out var forwarded))
+    {
+        string value = forwarded.ToString().Split(',')[0].Trim();
+        if (Uri.TryCreate("https://" + value, UriKind.Absolute, out var parsed)) return parsed.Host;
+    }
+    return null;
+}
+
+static bool IsLoopbackHost(string host) =>
+    host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+    IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
 
 static string OriginCategory(HttpContext http, string browserOrigin, string desktopOrigin)
 {
@@ -290,7 +329,9 @@ static string OriginCategory(HttpContext http, string browserOrigin, string desk
         parsed.Scheme is not ("http" or "https")) return "malformed";
     if (string.Equals(value, browserOrigin, StringComparison.OrdinalIgnoreCase)) return "configured";
     if (string.Equals(value, desktopOrigin, StringComparison.OrdinalIgnoreCase)) return "desktop";
-    return "other";
+    string? host = RequestHost(http);
+    if (host is not null && string.Equals(parsed.Host, host, StringComparison.OrdinalIgnoreCase)) return "same-host";
+    return "other-host";
 }
 
 app.Run();

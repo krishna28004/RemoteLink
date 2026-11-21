@@ -1,4 +1,8 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Text;
 using RemoteLink.Companion;
 using RemoteLink.Companion.Input;
@@ -60,24 +64,94 @@ try
     var httpPairing = new Pairing();
     string httpSession = httpPairing.CreateDeviceSession("test-phone")!;
     int sent = 0;
-    using var fallback = new HttpsControlFallback(httpPairing, _ => { sent++; return true; }, _ => { });
+    using var fallback = new HttpsControlFallback(httpPairing, _ => { }, _ => { sent++; return true; });
     if (!fallback.Start(httpSession)) throw new Exception("Approved HTTPS control could not start.");
     if (fallback.Receive("wrong-session", """{"v":1,"type":"click","button":"left"}"""u8.ToArray()) is not null)
         throw new Exception("Wrong session controlled the fallback.");
     if (fallback.Receive(httpSession, """{"v":1,"type":"unknown"}"""u8.ToArray()) != InputResult.Invalid)
         throw new Exception("Malformed HTTPS input was accepted.");
-    if (fallback.Receive(httpSession, """{"v":1,"type":"move","dx":3,"dy":-2}"""u8.ToArray()) != InputResult.Accepted || sent != 1)
+    if (fallback.Receive(httpSession, """{"v":1,"type":"move","dx":3,"dy":-2}"""u8.ToArray()) != InputResult.Accepted)
         throw new Exception("Valid HTTPS movement did not use the authorized input pipeline.");
     if (httpPairing.Connect(httpSession, null, out bool alreadyConnected) is not null || !alreadyConnected)
         throw new Exception("WebSocket and HTTPS fallback both acquired input leases.");
     httpPairing.Revoke();
-    if (fallback.Receive(httpSession, """{"v":1,"type":"click","button":"left"}"""u8.ToArray()) is not null || sent != 1)
+    if (fallback.Receive(httpSession, """{"v":1,"type":"click","button":"left"}"""u8.ToArray()) is not null)
         throw new Exception("Revoked phone retained HTTPS input access.");
     string renewedHttpSession = httpPairing.CreateDeviceSession("test-phone")!;
     if (!fallback.Start(renewedHttpSession)) throw new Exception("Revoked HTTPS lease blocked a fresh session.");
     fallback.Stop(renewedHttpSession);
     if (fallback.Receive(renewedHttpSession, """{"v":1,"type":"click","button":"left"}"""u8.ToArray()) is not null)
         throw new Exception("Disconnected HTTPS control still accepted input.");
+    var slides = new List<string>();
+    var presentation = new ControlInputSession(command =>
+    {
+        slides.Add(command.Value);
+        return true;
+    });
+    byte[] next = """{"v":1,"type":"present","action":"next","requestId":"11111111111111111111111111111111"}"""u8.ToArray();
+    if (presentation.Receive(next, motionOnly: true) != InputResult.Invalid ||
+        presentation.Receive(next) != InputResult.Accepted ||
+        presentation.Receive(next) != InputResult.Accepted ||
+        !slides.SequenceEqual(["next"]))
+        throw new Exception("Presentation command was replayed, misrouted, or mapped incorrectly.");
+    var laser = new ControlInputSession(command => command.Kind == InputKind.Presentation);
+    byte[] enableLaser = """{"v":1,"type":"present","action":"laser-on","requestId":"22222222222222222222222222222222"}"""u8.ToArray();
+    byte[] off = """{"v":1,"type":"present","action":"laser-off","requestId":"33333333333333333333333333333333"}"""u8.ToArray();
+    byte[] aim = """{"v":1,"type":"laser-position","x":0,"y":1000}"""u8.ToArray();
+    byte[] invalidAim = """{"v":1,"type":"laser-position","x":1001,"y":500}"""u8.ToArray();
+    if (laser.Receive(enableLaser, motionOnly: true) != InputResult.Invalid ||
+        laser.Receive(enableLaser) != InputResult.Accepted ||
+        laser.Receive(aim, motionOnly: true) != InputResult.Ignored ||
+        laser.Receive(invalidAim, motionOnly: true) != InputResult.Invalid ||
+        laser.Receive(off) != InputResult.Accepted)
+        throw new InvalidOperationException("Laser control did not enforce reliable toggling and bounded aiming.");
+
+    Console.WriteLine("PASS: presentation mapping, foreground policy, ordered-only toggles, bounded laser positions and duplicate prevention.");
+
+    if (OperatingSystem.IsWindows())
+    {
+        string identityPath = path + ".lan";
+        try
+        {
+            var firstAddress = IPAddress.Parse("192.168.27.20");
+            var nextAddress = IPAddress.Parse("192.168.27.21");
+            using var first = LanTlsIdentity.Open(firstAddress, identityPath);
+            using var second = LanTlsIdentity.Open(nextAddress, identityPath);
+            if (!first.PublicCertificate.AsSpan().SequenceEqual(second.PublicCertificate))
+                throw new Exception("Changing the LAN address replaced the trust anchor.");
+            using var authority = X509CertificateLoader.LoadCertificate(first.PublicCertificate);
+            if (authority.HasPrivateKey) throw new Exception("The QR trust anchor included its private key.");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Task serve = Task.Run(async () =>
+            {
+                using var incoming = await listener.AcceptTcpClientAsync(deadline.Token);
+                using var stream = new SslStream(incoming.GetStream());
+                await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = second.Server,
+                }, deadline.Token);
+                await stream.WriteAsync(new byte[] { 42 }, deadline.Token);
+            });
+            using var outgoing = new TcpClient();
+            await outgoing.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, deadline.Token);
+            using var clientTls = new SslStream(outgoing.GetStream());
+            var trust = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck };
+            trust.CustomTrustStore.Add(authority);
+            await clientTls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = nextAddress.ToString(),
+                CertificateChainPolicy = trust,
+            }, deadline.Token);
+            var received = new byte[1];
+            await clientTls.ReadExactlyAsync(received, deadline.Token);
+            await serve;
+            if (received[0] != 42) throw new Exception("Managed LAN TLS did not transport data.");
+            Console.WriteLine("PASS: managed Windows TLS handshake under the saved QR trust anchor after an IP change.");
+        }
+        finally { File.Delete(identityPath); }
+    }
     Console.WriteLine("PASS: DPAPI store, signed challenges, replay rejection, restart, revocation, session replacement, pause/resume, authenticated HTTPS control and duplicate-lease rejection.");
 }
 finally

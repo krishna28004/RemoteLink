@@ -2,8 +2,11 @@
 
 RemoteLink lets an approved Android phone control a Windows PC. The Android client is Flutter/Dart; the Windows tray and companion are C#/.NET. Pairing requires approval on Windows.
 
+RemoteLink is pre-release. Start with the [documentation index](docs/README.md). Developers should read [CONTRIBUTING.md](CONTRIBUTING.md); vulnerabilities should follow the private process in [SECURITY.md](SECURITY.md).
+
 ## What works today
 
+- **Presentation mode (experimental):** previous/next slide, start/end show, and laser controls use the existing authenticated connection and Microsoft PowerPoint desktop. The repair is undergoing integration testing; an app menu alone does not prove working slide control. See [usage and validation](docs/PRESENTATION_MODE_REPAIR.md).
 - The user has confirmed that the installed Flutter app controls the PC over mobile data while Windows is on Wi-Fi, using the temporary Cloudflare Quick Tunnel. Pointer movement was reported as smooth.
 - Same-network HTTPS/WSS control and authenticated HTTPS fallback remain available.
 - The Windows companion validates mouse and keyboard input through its approved-device session.
@@ -40,7 +43,3 @@ flutter build apk --release --split-per-abi
 ```
 
 The current release build uses the development signing key and is not ready for public distribution. The generated APK is ignored by Git.
-
-## Product milestones
-
-The [current readiness audit](CURRENT_PRODUCT_READINESS.md) records what has been observed on hardware and what still needs testing. See the [milestone gates](PRODUCT_READINESS.md), [connection lifecycle](CONNECTION_LIFECYCLE.md), and [deployment guide](DEPLOYMENT_GUIDE.md) for the route changes and the private staging check.
