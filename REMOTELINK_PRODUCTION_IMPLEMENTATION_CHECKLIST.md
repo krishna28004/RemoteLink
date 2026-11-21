@@ -66,7 +66,7 @@ Still blocked:
 | Stable service/TURN | NOT STARTED/BLOCKED | Config exists; deployment not authorized. |
 | Windows installer | NOT STARTED/BLOCKED | Needs signing certificate and installer tooling. |
 | Updates/rollback | NOT STARTED | Depends on installer/Play. |
-| Privacy/license/SBOM | PARTIAL | Draft privacy and SBOM generation; license decision and notices pending. |
+| Privacy/license/SBOM | PARTIAL | Privacy and support drafts plus SBOM generation; license decision/notices pending. |
 | Monitoring/backups | NOT STARTED | No deployment. |
 | Physical acceptance | NOT EXECUTED | Manual checklist required. |
 
@@ -172,6 +172,7 @@ Still blocked:
 ## 11. Privacy and Licensing
 
 - [x] **DRAFTED** — `docs/PRIVACY_DRAFT.md` describes current storage/transmission and unresolved policy decisions.
+- [x] **DRAFTED** — `docs/SUPPORT.md` covers install, pairing, reconnect, streaming, presentation, troubleshooting, security reporting, and known limitations.
 - [ ] **NOT APPROVED** — legal review and final hosting/subprocessor details.
 - [ ] **DECISION REQUIRED** — project license. No license was added, because choosing one grants distribution rights.
 - [ ] **NOT STARTED** — public support page/FAQ/security contact.
