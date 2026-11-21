@@ -179,7 +179,9 @@ Still blocked:
 
 ## 12. SBOM and Dependencies
 
-- [ ] **NOT STARTED** — CycloneDX/SPDX generation.
+- [x] **IMPLEMENTED** — `scripts/Generate-Sbom.ps1` emits CycloneDX 1.5 from .NET and Flutter dependency graphs.
+- [x] **TESTED** — generated `artifacts/sbom/remotelink.cdx.json` with 77 components locally.
+- [x] **IMPLEMENTED** — CI Windows job generates and uploads the SBOM artifact.
 - [ ] **NOT STARTED** — license inventory/notices.
 - [ ] **NOT STARTED** — dependency-review/CodeQL.
 - Existing: Dependabot branches and `dotnet list package --vulnerable` currently reports no vulnerable packages.

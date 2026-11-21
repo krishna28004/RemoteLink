@@ -105,3 +105,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/PairingCheck.mjs dotnet 5089 --presentation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate dependency SBOM
+        shell: pwsh
+        run: ./scripts/Generate-Sbom.ps1
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: remotelink-sbom
+          path: artifacts/sbom/remotelink.cdx.json
+          if-no-files-found: error
