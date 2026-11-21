@@ -4,9 +4,11 @@ node_modules/
 TestResults/
 artifacts/
 setup/*.apk
+setup/Windows/
 .vs/
 .env
 .env.*
+!.env.example
 **/remote.env
 **/signaling.env
 **/duckdns.env
@@ -14,3 +16,16 @@ setup/*.apk
 *.pfx
 *.pem
 *.user
+
+# Local credentials and signing material
+*.p12
+*.key
+*.jks
+*.keystore
+*.mobileprovision
+**/local.properties
+**/secrets.json
+
+# Local logs and test output
+*.log
+coverage/

@@ -1,0 +1,56 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels:
+      - ci
+
+  - package-ecosystem: pub
+    directory: /android-app
+    schedule:
+      interval: weekly
+    labels:
+      - android
+
+  - package-ecosystem: nuget
+    directory: /windows-companion
+    schedule:
+      interval: weekly
+    labels:
+      - windows
+
+  - package-ecosystem: nuget
+    directory: /windows-tray
+    schedule:
+      interval: weekly
+    labels:
+      - windows
+
+  - package-ecosystem: nuget
+    directory: /remote-signaling
+    schedule:
+      interval: weekly
+    labels:
+      - backend
+
+  - package-ecosystem: nuget
+    directory: /tests/ProtocolChecks
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: nuget
+    directory: /tests/DeviceStoreChecks
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: nuget
+    directory: /tests/RemoteRegistryChecks
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: nuget
+    directory: /tests/PresentationChecks
+    schedule:
+      interval: weekly

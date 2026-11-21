@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a reproducible RemoteLink problem
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include passwords, tokens, pairing QR codes, personal data, or public tunnel addresses."
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: Android and Windows versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the expected and actual result.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics
+      description: Remove private addresses and identifiers before sharing.
+    validations:
+      required: false
