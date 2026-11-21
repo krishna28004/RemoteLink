@@ -202,7 +202,7 @@ Executed on 2026-11-22 after the changes:
 | Check | Result |
 |---|---|
 | `flutter analyze` | **PASS** — no issues |
-| `flutter test` | **PASS** - 32 tests (was 21) |
+| `flutter test` | **PASS** - 33 tests (was 21) |
 | Windows companion Release build | **PASS** — 0 warnings/errors |
 | Windows tray Release build | **PASS** — 0 warnings/errors |
 | Signaling Release build | **PASS** — 0 warnings/errors |

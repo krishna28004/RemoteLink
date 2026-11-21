@@ -49,8 +49,10 @@ try {
     document.body.append(video);
     let trackEvents = 0;
     let frames = 0;
+    let streamless = false;
     phone.ontrack = ({track,streams}) => {
       trackEvents++;
+      streamless = streams.length === 0;
       video.srcObject = streams[0] ?? new MediaStream([track]);
       const frame = () => { frames++; video.requestVideoFrameCallback(frame); };
       video.requestVideoFrameCallback(frame);
@@ -108,7 +110,7 @@ try {
       control.send("control-after-ice-restart");
       await awaitCondition(()=>lastMessage==="control-after-ice-restart","control lost after ICE restart");
       second.stop();
-      return {codec, firstFrames, totalFrames:frames, packetsReceived:inbound.packetsReceived, framesDecoded:inbound.framesDecoded, peer:phone.connectionState, control:control.readyState, iceRestart:true};
+      return {codec, firstFrames, totalFrames:frames, packetsReceived:inbound.packetsReceived, framesDecoded:inbound.framesDecoded, peer:phone.connectionState, control:control.readyState, iceRestart:true, streamless};
     } finally { clearInterval(painter); phone.close(); host.close(); }
   };
   const result = await new Promise((resolve,reject)=>{

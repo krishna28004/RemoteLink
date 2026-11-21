@@ -40,6 +40,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   MediaStreamTrack? _remoteScreenTrack;
   MediaStreamTrack? _attachedScreenTrack;
   final VideoLiveness _videoLiveness = VideoLiveness();
+  bool _videoBaselineSet = false;
   Timer? _screenDeadline;
   bool _screenSourceApproved = false;
   int _screenGeneration = 0;
@@ -972,22 +973,25 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           _screenSourceApproved &&
           (_attachedScreenTrack != null ||
               _screenRenderer?.srcObject != null)) {
-        final becameLive = _videoLiveness.update(
-          framesDecoded.toInt(),
-          DateTime.now(),
-        );
-        if (becameLive) {
-          _screenDeadline?.cancel();
-          if (!_screenShareActive.value) {
-            _screenShareActive.value = true;
-            _firstFrameMs ??= _screenStart.elapsedMilliseconds;
-            _screenStatus.value = 'Desktop frames received';
+        final count = framesDecoded.toInt();
+        if (!_videoBaselineSet) {
+          _videoLiveness.seed(count);
+          _videoBaselineSet = true;
+        } else {
+          final becameLive = _videoLiveness.update(count, DateTime.now());
+          if (becameLive) {
+            _screenDeadline?.cancel();
+            if (!_screenShareActive.value) {
+              _screenShareActive.value = true;
+              _firstFrameMs ??= _screenStart.elapsedMilliseconds;
+              _screenStatus.value = 'Desktop frames received';
+            }
+          } else if (_videoLiveness.stalled && _screenShareActive.value) {
+            // A counter that stops moving is a stalled stream, not proof of
+            // playback. Keep the authorized control channel alive.
+            _screenShareActive.value = false;
+            _screenStatus.value = 'Desktop video stalled · stop and retry';
           }
-        } else if (_videoLiveness.stalled && _screenShareActive.value) {
-          // A counter that stops moving is a stalled stream, not proof of
-          // playback. Keep the authorized control channel alive.
-          _screenShareActive.value = false;
-          _screenStatus.value = 'Desktop video stalled · stop and retry';
         }
       }
       _videoStats = {
@@ -1076,6 +1080,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _screenRenderer?.srcObject = null;
     _attachedScreenTrack = null;
     _videoLiveness.reset();
+    _videoBaselineSet = false;
     _screenShareActive.value = false;
     _screenStatus.value = status;
   }
@@ -1086,6 +1091,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _firstFrameMs = null;
     _videoStats = {};
     _videoLiveness.reset();
+    _videoBaselineSet = false;
     _attachedScreenTrack = null;
     _screenStart
       ..reset()

@@ -93,22 +93,22 @@ Status labels:
 
 ## 8. Windows Capture
 
-- `[x]` Capture requires the local **Share this PC screen** button and the Windows picker.
-- `[x]` Capture requires an active authorized lease and is canceled if the phone is unauthorized/paused.
-- `[x]` Capture track is attached to the pre-negotiated sender with `replaceTrack`.
-- `[x]` Stop, track-ended, lock/logoff, suspend, channel close, and form teardown stop capture.
-- `[x]` Video capture denial does not close the control channel.
-- `[x]` Capture generation guards prevent a late picker result from attaching after stop.
+- `[ ]` Capture requires the local **Share this PC screen** button and the Windows picker — code path present; Windows picker not exercised.
+- `[ ]` Capture requires an active authorized lease and is canceled if the phone is unauthorized/paused — code path present; physical test not run.
+- `[ ]` Capture track is attached to the pre-negotiated sender with `replaceTrack` — code path present; Windows capture not exercised.
+- `[ ]` Stop, track-ended, lock/logoff, suspend, channel close, and form teardown stop capture — code paths present; physical test not run.
+- `[ ]` Video capture denial does not close the control channel — code path present; no physical denial test.
+- `[ ]` Capture generation guards prevent a late picker result from attaching after stop — code path present; no physical picker test.
 - `[ ]` Physical Windows picker, monitor selection, and projector/multi-monitor capture are NOT TESTED.
 
 ## 9. Flutter Video Rendering
 
-- `[x]` `onTrack` stores an early track even before screen-share approval.
-- `[x]` Streamless tracks create a local `MediaStream` wrapper.
-- `[x]` Renderer lifecycle is guarded against close/reconnect races.
-- `[x]` A replacement track detaches the old renderer target instead of being ignored.
+- `[ ]` `onTrack` stores an early track even before screen-share approval — code path present; no early-track physical test.
+- `[ ]` Streamless tracks create a local `MediaStream` wrapper — code path present; browser harness used a streamed track.
+- `[ ]` Renderer lifecycle is guarded against close/reconnect races — code path present; no device race test.
+- `[ ]` A replacement track detaches the old renderer target — code path present; browser harness covers transport replacement, not Flutter rendering.
 - `[x]` `VideoLiveness` marks live only on monotonic `framesDecoded` progress; a stalled counter shows a stalled status without killing control.
-- `[x]` Video stop/denial leaves input authorized.
+- `[ ]` Video stop/denial leaves input authorized — code path present; physical test not run.
 - `[x]` VideoLiveness unit tests pass.
 - `[ ]` Actual Flutter first frame, five-minute playback, rotation/background, and decoder behavior on a physical device are NOT TESTED.
 
@@ -149,7 +149,7 @@ No new latency or fps numbers are claimed.
 | Command/check | Result |
 |---|---|
 | `flutter analyze` | **PASS** — no issues |
-| `flutter test` | **PASS — 32 tests** |
+| `flutter test` | **PASS — 33 tests** |
 | `dotnet build windows-companion` | **PASS** — 0 warnings/errors |
 | `dotnet build windows-tray` | **PASS** — 0 warnings/errors |
 | `dotnet build remote-signaling` | **PASS** — 0 warnings/errors |
@@ -161,8 +161,8 @@ No new latency or fps numbers are claimed.
 | `WebRtcDataChannelChecks` | **PASS** — Android/browser motion forms |
 | `PairingCheck` basic | **PASS** |
 | `PairingCheck --presentation` | **PASS** |
-| Android release APK build | **PASS** — 70,835,794 bytes, SHA-256 `AC8B6EF55CA483962E0CE69BC5CCC67A744BB988C3E15A22C8E7B93BFD41CE46`, debug-signed |
-| Android release AAB build | **PASS** — 79,999,178 bytes, SHA-256 `081F803D272E0A1EF0B247BD5B02407C43EA2D7988C0A6F5D740B454648A8908`, debug-signed |
+| Android release APK build | **PASS** — 70,835,794 bytes, SHA-256 `692CC6EDDCEB5F585E48AB94F5BC70D19149B5A1C2AE74863A3DF1D7F5F0BDA4`, debug-signed |
+| Android release AAB build | **PASS** — 80,000,091 bytes, SHA-256 `811515A2375E5849C96ACE9352A048DEFAE48CB8F8D610BBC41F36AC40F003FF`, debug-signed |
 
 ## 14. Physical Tests
 

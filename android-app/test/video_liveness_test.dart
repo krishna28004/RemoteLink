@@ -36,4 +36,14 @@ void main() {
     expect(liveness.lastFrames, -1);
     expect(liveness.update(5, now.add(const Duration(seconds: 1))), isTrue);
   });
+
+  test('seeding a cumulative counter does not mark the new share live', () {
+    final liveness = VideoLiveness();
+    final now = DateTime.utc(2026, 11, 22);
+    liveness.seed(100);
+    expect(liveness.update(100, now), isFalse);
+    expect(liveness.live, isFalse);
+    expect(liveness.update(101, now.add(const Duration(seconds: 1))), isTrue);
+    expect(liveness.live, isTrue);
+  });
 }

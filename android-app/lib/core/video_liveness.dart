@@ -41,4 +41,13 @@ class VideoLiveness {
     _live = false;
     _stalled = false;
   }
+
+  /// Establishes a baseline without treating a cumulative counter from an
+  /// earlier share as a live frame.
+  void seed(int framesDecoded) {
+    _lastFrames = framesDecoded;
+    _lastProgress = null;
+    _live = false;
+    _stalled = false;
+  }
 }
