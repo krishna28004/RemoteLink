@@ -35,7 +35,7 @@ Still blocked:
 - Stable public signaling/TURN deployment (no domain/credentials/infrastructure approval).
 - Windows installer and code signing (no certificate/tooling approval).
 - Android upload key/Play App Signing/Play Console access.
-- Privacy/legal approval, license decision, SBOM, monitoring, backups.
+- Privacy/legal approval, license decision, license notices, monitoring, backups.
 - All physical-device tests.
 
 ## 2. Original Audit Findings
@@ -66,7 +66,7 @@ Still blocked:
 | Stable service/TURN | NOT STARTED/BLOCKED | Config exists; deployment not authorized. |
 | Windows installer | NOT STARTED/BLOCKED | Needs signing certificate and installer tooling. |
 | Updates/rollback | NOT STARTED | Depends on installer/Play. |
-| Privacy/license/SBOM | PARTIAL/NOT STARTED | Draft privacy; license decision required. |
+| Privacy/license/SBOM | PARTIAL | Draft privacy and SBOM generation; license decision and notices pending. |
 | Monitoring/backups | NOT STARTED | No deployment. |
 | Physical acceptance | NOT EXECUTED | Manual checklist required. |
 
@@ -96,7 +96,7 @@ Still blocked:
 - [x] **TESTED** — `WebRtcSignalingChecks`: revoke closes host+phone sockets, room returns 404, phone token cannot reconnect, operator PC revocation rejects re-enrollment.
 - [ ] **PHYSICALLY VERIFIED** — pointer/keyboard/streaming revoke on a real device.
 - Files: `remote-signaling/DeviceRegistry.cs`, `remote-signaling/Program.cs`, `remote-signaling/ConnectionMailbox.cs`, `windows-tray/RemoteInbox.cs`, `windows-tray/RemotePilotForm.cs`, `tests/RemoteRegistryChecks/Program.cs`, `tests/WebRtcSignalingChecks.mjs`, `docs/security/P0_AUTH_AND_REVOCATION.md`.
-- Remaining: PC revocation, server-side revocation audit log, physical latency measurement.
+- Remaining: revocation audit log/admin console, physical latency measurement.
 
 ### 4.3 No auth-failure downgrade
 
