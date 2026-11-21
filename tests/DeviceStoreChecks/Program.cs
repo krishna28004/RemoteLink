@@ -190,6 +190,7 @@ static async Task CheckManagedStartup(string companion, string identityPath)
     start.Environment["RemoteLink__Address"] = address.ToString();
     start.Environment["RemoteLink__Port"] = port.ToString();
     start.Environment["RemoteLink__ManagedLanTls"] = "true";
+    start.Environment["RemoteLink__ExitWhenControlInputCloses"] = "true";
     start.Environment["RemoteLink__ManagedLanIdentityPath"] = identityPath;
     start.Environment["RemoteLink__Certificate"] = identityPath + ".obsolete.pfx";
     start.Environment.Remove("RemoteLink__CloudflareHost");
@@ -206,6 +207,30 @@ static async Task CheckManagedStartup(string companion, string identityPath)
                 string health = await client.GetStringAsync($"https://{address}:{port}/health");
                 if (!health.Contains("ready", StringComparison.Ordinal)) throw new Exception("Companion is not ready.");
                 Console.WriteLine("PASS: real companion starts managed HTTPS with obsolete PFX configuration and validates against the persisted public trust anchor.");
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                async Task<string> ReadPrefix(string prefix)
+                {
+                    while (await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
+                        if (line.StartsWith(prefix, StringComparison.Ordinal)) return line[prefix.Length..];
+                    throw new Exception("Companion closed before the requested response.");
+                }
+                await ReadPrefix("Controller: ");
+                await process.StandardInput.WriteLineAsync("status");
+                await process.StandardInput.FlushAsync();
+                var restored = await ReadPrefix("Controller: ");
+                if (restored != $"https://{address}:{port}") throw new Exception("Readiness response used a different origin.");
+                await process.StandardInput.WriteLineAsync("pair");
+                await process.StandardInput.FlushAsync();
+                var link = await ReadPrefix("Pairing link: ");
+                if (!Uri.TryCreate(link, UriKind.Absolute, out var invitation) || invitation.Scheme != "https" ||
+                    invitation.Host != address.ToString() || !invitation.Fragment.Contains("pair=", StringComparison.Ordinal) ||
+                    !invitation.Fragment.Contains("&ca=", StringComparison.Ordinal))
+                    throw new Exception("Companion did not return a secure certificate-pinned pairing invitation.");
+                Console.WriteLine("PASS: readiness replay and secure pairing reply over the actual tray command pipe.");
+                process.StandardInput.Close();
+                await process.WaitForExitAsync(deadline.Token);
+                if (process.ExitCode != 0) throw new Exception("Companion did not stop cleanly with its control owner.");
+                Console.WriteLine("PASS: companion exits when its tray control pipe closes.");
                 return;
             }
             catch (Exception error) when (error is HttpRequestException or TaskCanceledException)

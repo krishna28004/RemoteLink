@@ -379,6 +379,9 @@ void ReadCommands()
             continue;
         switch (parts[0].ToLowerInvariant())
         {
+            case "status":
+                Console.WriteLine($"Controller: {url}");
+                break;
             case "pair":
                 string ca = pairingTrustAnchor is null ? string.Empty : $"&ca={pairingTrustAnchor}";
                 Console.WriteLine($"Pairing link: {url}/#pair={pairing.Open()}{ca}");
@@ -435,6 +438,8 @@ void ReadCommands()
                 break;
         }
     }
+    if (settings.GetValue("ExitWhenControlInputCloses", false))
+        app.Lifetime.StopApplication();
 }
 
 static bool IsPrivateAddress(IPAddress value)

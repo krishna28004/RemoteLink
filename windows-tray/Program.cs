@@ -53,7 +53,7 @@ internal static class Program
             Application.Run(new RemotePilotForm());
             return;
         }
-        Application.Run(new TrayContext());
+        Application.Run(new TrayContext(args is ["--pair"]));
     }
 }
 
@@ -64,7 +64,8 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem status;
     private readonly ToolStripMenuItem remoteStatus;
     private readonly System.Windows.Forms.Timer monitor;
-    private readonly ConcurrentQueue<string> lines = new();
+    private readonly ConcurrentQueue<(int Generation, string Text)> lines = new();
+    private int hostGeneration;
     private readonly ConcurrentQueue<string> remoteUpdates = new();
     private readonly ConcurrentQueue<RemoteConnectRequest> remoteRequests = new();
     private RemoteInbox? remoteInbox;
@@ -84,6 +85,9 @@ internal sealed class TrayContext : ApplicationContext
     private bool startingHost;
     private bool pairingPaused;
     private DateTimeOffset? pairingReplyDue;
+    private bool pairingRequested;
+    private DateTimeOffset? pairingStartupDue;
+    private DateTimeOffset nextReadinessQuery;
     private string? startupProblem;
     private string? controlProblem;
     private string? lastControlEvent;
@@ -94,7 +98,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly bool cloudflareQuickTunnelMode =
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RemoteLink__CloudflareHost"));
 
-    public TrayContext()
+    public TrayContext(bool pairOnStartup = false)
     {
         status = new ToolStripMenuItem("Starting") { Enabled = false };
         remoteStatus = new ToolStripMenuItem("Remote access: not configured") { Enabled = false };
@@ -142,6 +146,21 @@ internal sealed class TrayContext : ApplicationContext
         monitor.Tick += (_, _) =>
         {
             Drain();
+            if (pairingRequested && pairingStartupDue is { } startupDue)
+            {
+                if (DateTimeOffset.UtcNow >= startupDue)
+                {
+                    pairingRequested = false;
+                    pairingStartupDue = null;
+                    pairingDialog?.Close();
+                    ShowNotice(startupProblem ?? "Secure pairing could not start within 30 seconds. Open Connection Details to check the companion error.");
+                }
+                else if (host is { HasExited: false } && DateTimeOffset.UtcNow >= nextReadinessQuery)
+                {
+                    nextReadinessQuery = DateTimeOffset.UtcNow.AddSeconds(2);
+                    Send("status");
+                }
+            }
             while (remoteUpdates.TryDequeue(out var update)) remoteStatus.Text = update;
             while (remoteRequests.TryDequeue(out var request))
             {
@@ -155,6 +174,7 @@ internal sealed class TrayContext : ApplicationContext
             if (pairingReplyDue is { } pairingDue && DateTimeOffset.UtcNow >= pairingDue)
             {
                 pairingReplyDue = null;
+                pairingDialog?.Close();
                 ShowNotice("The companion did not return a pairing link. Choose Retry Connection or restart RemoteLink.");
             }
             if (nextRestartAt is { } due && DateTimeOffset.UtcNow >= due)
@@ -170,6 +190,7 @@ internal sealed class TrayContext : ApplicationContext
         NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         SystemEvents.PowerModeChanged += PowerModeChanged;
         StartHost();
+        if (pairOnStartup) PairDevice();
     }
 
     private void StartHost()
@@ -182,9 +203,11 @@ internal sealed class TrayContext : ApplicationContext
 
     private void StartHostCore()
     {
+        int generation = ++hostGeneration;
         host?.Dispose();
         host = null;
         url = null;
+        pairingReplyDue = null;
         startupProblem = null;
         controlProblem = null;
         lastControlEvent = null;
@@ -221,6 +244,7 @@ internal sealed class TrayContext : ApplicationContext
         start.Environment.Remove("RemoteLink__Certificate");
         start.Environment.Remove("RemoteLink__CertificatePassword");
         start.Environment["RemoteLink__ManagedLanTls"] = managedLanTls ? "true" : "false";
+        start.Environment["RemoteLink__ExitWhenControlInputCloses"] = "true";
         if (managedLanTls)
         {
             start.Environment["RemoteLink__Hostname"] = address;
@@ -230,10 +254,10 @@ internal sealed class TrayContext : ApplicationContext
         try
         {
             host = new Process { StartInfo = start, EnableRaisingEvents = true };
-            host.OutputDataReceived += (_, e) => { if (e.Data is not null) lines.Enqueue(e.Data); };
-            host.ErrorDataReceived += (_, e) => { if (e.Data is not null) lines.Enqueue("Error: " + e.Data); };
+            host.OutputDataReceived += (_, e) => { if (e.Data is not null) lines.Enqueue((generation, e.Data)); };
+            host.ErrorDataReceived += (_, e) => { if (e.Data is not null) lines.Enqueue((generation, "Error: " + e.Data)); };
             var launched = host;
-            launched.Exited += (_, _) => lines.Enqueue("Companion stopped:" + launched.Id);
+            launched.Exited += (_, _) => lines.Enqueue((generation, "Companion stopped:" + launched.Id));
             host.Start();
             hostStartedAt = DateTimeOffset.UtcNow;
             host.BeginOutputReadLine();
@@ -250,17 +274,26 @@ internal sealed class TrayContext : ApplicationContext
 
     private void Drain()
     {
-        while (lines.TryDequeue(out string? line))
+        while (lines.TryDequeue(out var message))
         {
+            if (message.Generation != 0 && message.Generation != hostGeneration) continue;
+            string line = message.Text;
             if (line.StartsWith("Controller: ", StringComparison.Ordinal))
             {
                 url = line[12..];
                 SetStatus(cloudflareQuickTunnelMode ? "Cloudflare tunnel ready" : tailscaleMode ? "Tailscale ready" :
                     url.Contains("127.0.0.1", StringComparison.Ordinal) ? "Local only" :
                     url.StartsWith("https:", StringComparison.Ordinal) ? "Secure LAN ready" : "LAN preview ready");
+                if (pairingRequested)
+                {
+                    pairingRequested = false;
+                    pairingStartupDue = null;
+                    PairDevice();
+                }
             }
             else if (line.StartsWith("Pairing link: ", StringComparison.Ordinal))
             {
+                if (pairingReplyDue is null) continue;
                 pairingReplyDue = null;
                 ShowLink(line[14..]);
             }
@@ -553,20 +586,49 @@ internal sealed class TrayContext : ApplicationContext
         if (pairingReplyDue is not null) return;
         if (host is not { HasExited: false } || url is null)
         {
-            ShowNotice(startupProblem ?? "The companion is not ready. Wait for the tray status to show Ready or choose Retry Connection.");
+            pairingRequested = true;
+            pairingStartupDue ??= DateTimeOffset.UtcNow.AddSeconds(30);
+            ShowPairingProgress();
+            if (host is not { HasExited: false }) StartHost();
+            if (host is { HasExited: false }) Send("status");
             return;
         }
         if (new Uri(url).IsLoopback)
         {
-            ShowNotice("RemoteLink is running on this PC only. Connect the PC to your private Wi-Fi and choose Start LAN Preview to pair a phone.");
+            pairingDialog?.Close();
+            ShowNotice("RemoteLink is running on this PC only. Connect the PC to private Wi-Fi; RemoteLink will reconnect automatically, then choose Pair Device.");
             return;
         }
         if (pairingPaused)
         {
+            pairingDialog?.Close();
             ShowNotice("RemoteLink is paused. Choose Resume before pairing.");
             return;
         }
-        if (Send("pair")) pairingReplyDue = DateTimeOffset.UtcNow.AddSeconds(5);
+        if (Send("pair")) pairingReplyDue = DateTimeOffset.UtcNow.AddSeconds(15);
+    }
+
+    private void ShowPairingProgress()
+    {
+        if (pairingDialog is { IsDisposed: false }) { pairingDialog.Activate(); return; }
+        var dialog = new Form { Text = "Preparing pairing", Width = 440, Height = 145,
+            StartPosition = FormStartPosition.CenterScreen, TopMost = true,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        dialog.Controls.Add(new Label { Text = "Preparing a secure connection…\nYour pairing QR will appear automatically.",
+            Left = 20, Top = 22, Width = 390, Height = 65 });
+        pairingDialog = dialog;
+        dialog.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(pairingDialog, dialog))
+            {
+                pairingDialog = null;
+                pairingRequested = false;
+                pairingStartupDue = null;
+                pairingReplyDue = null;
+            }
+            dialog.Dispose();
+        };
+        dialog.Show();
     }
 
     private void StartLanPreview()
@@ -644,10 +706,10 @@ internal sealed class TrayContext : ApplicationContext
 
     private void SetStatus(string value) { status.Text = value; icon.Text = "RemoteLink: " + value; }
 
-    private void NetworkAddressChanged(object? sender, EventArgs e) => lines.Enqueue("Network changed");
+    private void NetworkAddressChanged(object? sender, EventArgs e) => lines.Enqueue((0, "Network changed"));
     private void PowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume) lines.Enqueue("Network changed");
+        if (e.Mode == PowerModes.Resume) lines.Enqueue((0, "Network changed"));
     }
 
     private void RefreshNetwork()
