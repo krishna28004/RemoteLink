@@ -126,13 +126,6 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Remote Approved Devices", null, (_, _) => ShowRemoteDevices());
         menu.Items.Add("Disconnect", null, (_, _) => Send("pause"));
         menu.Items.Add("Resume", null, (_, _) => Send("resume"));
-        menu.Items.Add("Forget Certificate Password", null, (_, _) =>
-        {
-            string saved = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "RemoteLink", "certificate-password.dat");
-            if (File.Exists(saved)) File.Delete(saved);
-            MessageBox.Show("The saved password was removed. Restart RemoteLink to enter it again.", "RemoteLink");
-        });
         var startup = new ToolStripMenuItem("Start at sign-in") { CheckOnClick = true, Checked = StartupEnabled() };
         startup.Click += (_, _) =>
         {
@@ -204,31 +197,8 @@ internal sealed class TrayContext : ApplicationContext
         string assembly = File.Exists(packaged) ? packaged : developer;
         if (!File.Exists(assembly)) { FailStartup("Companion files missing", "Rebuild the RemoteLink tray package."); return; }
         string address = tailscaleMode || cloudflareQuickTunnelMode ? "127.0.0.1" : PrivateAddress() ?? "127.0.0.1";
-        string certificate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Documents", "RemoteLink-LAN-Test", "remotelink-test-server.pfx");
-        bool useCertificate = !forceLanPreview && File.Exists(certificate) && address != "127.0.0.1";
-        string? password;
-        try { password = useCertificate ? CertificatePassword() : null; }
-        catch (Exception error) { FailStartup("Certificate setup failed", error.Message); return; }
-        if (useCertificate && password is null)
-        { FailStartup("Certificate password needed", "Choose Retry Connection to enter the certificate password."); return; }
-        if (password is not null)
-        {
-            try
-            {
-                using var identity = X509CertificateLoader.LoadPkcs12FromFile(certificate, password, X509KeyStorageFlags.EphemeralKeySet);
-                var names = identity.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
-                if (DateTime.UtcNow < identity.NotBefore.ToUniversalTime() || DateTime.UtcNow > identity.NotAfter.ToUniversalTime() ||
-                    names is null || !names.EnumerateIPAddresses().Any(ip => ip.ToString() == address))
-                    throw new InvalidOperationException("The certificate is expired or does not match this Wi-Fi address.");
-            }
-            catch (Exception error)
-            {
-                FailStartup("Certificate invalid", error.Message + " Use Forget Certificate Password if the saved password is incorrect.");
-                return;
-            }
-        }
-        else if (address != "127.0.0.1" && !lanPreviewApproved)
+        bool managedLanTls = !forceLanPreview && address != "127.0.0.1";
+        if (!managedLanTls && address != "127.0.0.1" && !lanPreviewApproved)
         {
             var choice = MessageBox.Show("The LAN preview uses unencrypted HTTP. Use only on trusted private Wi-Fi. Enable it for this run?",
                 "RemoteLink LAN preview", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2,
@@ -248,11 +218,12 @@ internal sealed class TrayContext : ApplicationContext
         start.ArgumentList.Add(assembly);
         start.Environment["RemoteLink__Address"] = address;
         start.Environment.Remove("RemoteLink__AllowInsecureLan");
-        if (password is not null)
+        start.Environment.Remove("RemoteLink__Certificate");
+        start.Environment.Remove("RemoteLink__CertificatePassword");
+        start.Environment["RemoteLink__ManagedLanTls"] = managedLanTls ? "true" : "false";
+        if (managedLanTls)
         {
             start.Environment["RemoteLink__Hostname"] = address;
-            start.Environment["RemoteLink__Certificate"] = certificate;
-            start.Environment["RemoteLink__CertificatePassword"] = password;
         }
         else if (address != "127.0.0.1")
             start.Environment["RemoteLink__AllowInsecureLan"] = "true";

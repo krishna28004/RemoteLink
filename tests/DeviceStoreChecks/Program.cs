@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
+using System.Diagnostics;
 using RemoteLink.Companion;
 using RemoteLink.Companion.Input;
 
@@ -153,9 +154,69 @@ try
         finally { File.Delete(identityPath); }
     }
     Console.WriteLine("PASS: DPAPI store, signed challenges, replay rejection, restart, revocation, session replacement, pause/resume, authenticated HTTPS control and duplicate-lease rejection.");
+    if (args is ["--companion", var companion])
+        await CheckManagedStartup(companion, path + ".startup");
 }
 finally
 {
     if (File.Exists(path)) File.Delete(path);
     if (File.Exists(path + ".tmp")) File.Delete(path + ".tmp");
+}
+
+static async Task CheckManagedStartup(string companion, string identityPath)
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Managed LAN TLS uses Windows DPAPI.");
+    var address = Dns.GetHostAddresses(Dns.GetHostName()).First(ip =>
+    {
+        var b = ip.GetAddressBytes();
+        return b.Length == 4 && (b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 192 && b[1] == 168);
+    });
+    int port;
+    using (var reserve = new TcpListener(address, 0))
+    {
+        reserve.Start();
+        port = ((IPEndPoint)reserve.LocalEndpoint).Port;
+    }
+    using var identity = LanTlsIdentity.Open(address, identityPath);
+    using var authority = X509CertificateLoader.LoadCertificate(identity.PublicCertificate);
+    var policy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck };
+    policy.CustomTrustStore.Add(authority);
+    using var handler = new SocketsHttpHandler { UseProxy = false,
+        SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = policy } };
+    using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(2) };
+    var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
+        RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+    start.ArgumentList.Add(Path.GetFullPath(companion));
+    start.Environment["RemoteLink__Address"] = address.ToString();
+    start.Environment["RemoteLink__Port"] = port.ToString();
+    start.Environment["RemoteLink__ManagedLanTls"] = "true";
+    start.Environment["RemoteLink__ManagedLanIdentityPath"] = identityPath;
+    start.Environment["RemoteLink__Certificate"] = identityPath + ".obsolete.pfx";
+    start.Environment.Remove("RemoteLink__CloudflareHost");
+    start.Environment.Remove("RemoteLink__TailscaleHost");
+    start.Environment.Remove("RemoteLink__AllowInsecureLan");
+    using var process = Process.Start(start)!;
+    try
+    {
+        for (int attempt = 0; attempt < 60; attempt++)
+        {
+            if (process.HasExited) throw new Exception("Managed TLS companion startup failed.");
+            try
+            {
+                string health = await client.GetStringAsync($"https://{address}:{port}/health");
+                if (!health.Contains("ready", StringComparison.Ordinal)) throw new Exception("Companion is not ready.");
+                Console.WriteLine("PASS: real companion starts managed HTTPS with obsolete PFX configuration and validates against the persisted public trust anchor.");
+                return;
+            }
+            catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+            { await Task.Delay(250); }
+        }
+        throw new Exception("Managed TLS companion did not become ready.");
+    }
+    finally
+    {
+        if (!process.HasExited) process.Kill(entireProcessTree: true);
+        await process.WaitForExitAsync();
+        File.Delete(identityPath);
+    }
 }

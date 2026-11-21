@@ -47,11 +47,13 @@ bool localTls = !local && !allowInsecureLan;
 bool https = localTls || tailscale || cloudflareQuickTunnel;
 string? certificate = settings["Certificate"];
 string? hostname = settings["Hostname"];
+bool managedLanTls = localTls && settings.GetValue("ManagedLanTls", false);
+if (managedLanTls) hostname = address.ToString();
 if (!local && (!IsPrivateAddress(address) ||
-    (https && (string.IsNullOrWhiteSpace(certificate) || hostname is null ||
+    (https && ((!managedLanTls && string.IsNullOrWhiteSpace(certificate)) || hostname is null ||
     Uri.CheckHostName(hostname) == UriHostNameType.Unknown || hostname.Contains(':')))))
     throw new InvalidOperationException("LAN mode requires a private IPv4 address and, unless temporary HTTP test mode is enabled, a TLS certificate and matching DNS name or IPv4 address.");
-if (localTls)
+if (localTls && !managedLanTls)
 {
     using var identity = X509CertificateLoader.LoadPkcs12FromFile(certificate!, settings["CertificatePassword"]);
     var names = identity.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
@@ -64,7 +66,15 @@ if (localTls)
 }
 
 string? pairingTrustAnchor = null;
-if (localTls)
+using var managedIdentity = managedLanTls && OperatingSystem.IsWindows()
+    ? LanTlsIdentity.Open(address, settings["ManagedLanIdentityPath"] ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "lan-identity.dpapi"))
+    : null;
+if (managedLanTls && managedIdentity is null)
+    throw new PlatformNotSupportedException("Managed LAN TLS requires Windows DPAPI.");
+if (managedIdentity is not null)
+    pairingTrustAnchor = Convert.ToBase64String(managedIdentity.PublicCertificate).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+if (localTls && !managedLanTls)
 {
     string publicCa = Path.Combine(Path.GetDirectoryName(certificate!)!, "remotelink-test-ca.cer");
     if (File.Exists(publicCa))
@@ -91,7 +101,9 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = 4096;
     options.Listen(address, port, endpoint =>
     {
-        if (localTls)
+        if (managedIdentity is not null)
+            endpoint.UseHttps(managedIdentity.Server);
+        else if (localTls)
             endpoint.UseHttps(certificate!, settings["CertificatePassword"]);
     });
 });
