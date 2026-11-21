@@ -2,6 +2,14 @@ import 'dart:io';
 
 enum ConnectionRoute { local, remote, savedController }
 
+/// Socket state can remain open while Android suspends timers and networking.
+/// Only a recent authenticated ready/pong response proves usable control.
+bool hasRecentControlResponse(DateTime now, DateTime? lastResponse) {
+  if (lastResponse == null) return false;
+  final age = now.difference(lastResponse);
+  return !age.isNegative && age <= const Duration(seconds: 12);
+}
+
 /// Prefer a certificate-pinned private address for ordinary input. A public
 /// temporary Quick Tunnel already supports input. Prefer WebRTC for permanent
 /// service routes and explicit video requests.

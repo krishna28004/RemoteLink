@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'pairing_link.dart';
+import 'connection_policy.dart';
 
 abstract interface class RemoteLinkInputClient {
   bool get connected;
@@ -74,7 +75,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   bool _closed = false;
 
   @override
-  bool get connected => _socket?.readyState == WebSocket.open;
+  bool get connected =>
+      !_closed &&
+      _socket?.readyState == WebSocket.open &&
+      hasRecentControlResponse(DateTime.now(), _lastPong);
 
   @override
   bool get supportsSleep => true;
@@ -155,7 +159,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     String? bearer,
   }) async {
     if (_closed) throw StateError('Connection closed.');
-    final request = await _http.postUrl(link.origin.resolve(path));
+    final request = await _http
+        .postUrl(link.origin.resolve(path))
+        .timeout(const Duration(seconds: 8));
+    request.followRedirects = false;
     request.headers.set('Origin', link.origin.origin);
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
     if (cookie != null) request.headers.set(HttpHeaders.cookieHeader, cookie);
@@ -166,8 +173,11 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       request.headers.contentType = ContentType.json;
       request.write(jsonEncode(body));
     }
-    final response = await request.close();
-    final text = await utf8.decoder.bind(response).join();
+    final response = await request.close().timeout(const Duration(seconds: 8));
+    final text = await utf8.decoder
+        .bind(response)
+        .join()
+        .timeout(const Duration(seconds: 8));
     if (path == '/api/v1/pair' && response.statusCode == 200) {
       final cookies = response.headers[HttpHeaders.setCookieHeader] ?? const [];
       _pendingCookie = cookies
@@ -460,7 +470,12 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
-    await _socket?.close();
+    _http.close(force: true);
+    try {
+      await _socket?.close().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // A dead network must not block a fresh signed session indefinitely.
+    }
     for (final result in _pendingPowerResults.values) {
       if (!result.isCompleted) result.complete(false);
     }

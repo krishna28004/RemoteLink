@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'core/device_identity.dart';
+import 'core/connection_policy.dart';
 import 'core/lan_client.dart';
 import 'core/pairing_link.dart';
 import 'core/remote_webrtc_client.dart';
@@ -61,6 +63,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   bool _manual = false;
   bool _loadingDevices = true;
   bool _autoReconnectEnabled = true;
+  bool _foreground = true;
   String? _selectedPcId;
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
@@ -120,6 +123,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _foreground = false;
+      _reconnectTimer?.cancel();
+      return;
+    }
+    if (state == AppLifecycleState.resumed) _foreground = true;
     if (state != AppLifecycleState.resumed ||
         !_autoReconnectEnabled ||
         _selectedPcId == null) {
@@ -136,6 +146,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
 
   @override
   void dispose() {
+    ++_connectionGeneration;
     WidgetsBinding.instance.removeObserver(this);
     _reconnectTimer?.cancel();
     _linkInput.dispose();
@@ -226,7 +237,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         }
       }
       await client.connect();
-      if (mounted) {
+      if (mounted && generation == _connectionGeneration) {
         setState(() {
           _connected = true;
           _status = remembered
@@ -236,7 +247,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       }
     } catch (error) {
       await client.close();
-      if (mounted) {
+      if (mounted && generation == _connectionGeneration) {
         setState(() {
           _client = null;
           _status = error.toString().contains('CERTIFICATE_VERIFY_FAILED')
@@ -247,7 +258,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _connectionGeneration) {
+        setState(() => _busy = false);
+      }
     }
     // Pairing uses the local authorization channel. Start the saved WebRTC
     // session after registration so screen sharing is available immediately.
@@ -318,7 +331,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         : RemoteLinkLanClient(link, onStatus: onStatus);
     try {
       if (previous != null) await previous.close();
-      if (!mounted) return;
+      if (!mounted || generation != _connectionGeneration) {
+        await client.close();
+        return;
+      }
       _client = client;
       if (client is RemoteLinkRemoteClient) {
         try {
@@ -340,6 +356,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         );
         await client.connect();
       }
+      if (!mounted || generation != _connectionGeneration) return;
       if (_client?.connected != true) {
         throw const SocketException(
           'The control session closed during connection.',
@@ -355,6 +372,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         unawaited(_trustedPcStore.select(device.id));
       }
     } catch (error) {
+      if (!mounted || generation != _connectionGeneration) {
+        await client.close();
+        return;
+      }
       await (_client ?? client).close();
       final errorText = error.toString();
       final unauthorized =
@@ -373,7 +394,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         _scheduleReconnect(device);
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _connectionGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -387,23 +410,30 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       message.contains('Control link failed');
 
   void _scheduleReconnect(TrustedPc device, {bool immediate = false}) {
-    if (!_autoReconnectEnabled ||
+    if (!_foreground ||
+        !_autoReconnectEnabled ||
         _selectedPcId != device.id ||
         _trustedPcs.every((saved) => saved.id != device.id)) {
       return;
     }
     if (_reconnectTimer?.isActive == true) return;
-    const delays = [2, 4, 8, 15, 30];
-    final seconds = immediate
-        ? 0
-        : delays[_reconnectAttempt.clamp(0, delays.length - 1).toInt()];
-    if (!immediate && _reconnectAttempt < delays.length - 1) {
-      _reconnectAttempt++;
+    if (immediate) _reconnectAttempt = 0;
+    final delay = immediate
+        ? Duration.zero
+        : reconnectDelay(_reconnectAttempt++, Random().nextDouble());
+    if (delay == null) {
+      if (mounted) {
+        setState(
+          () => _status = 'PC unavailable. Open the app again or tap Refresh to retry. Your pairing is saved.',
+        );
+      }
+      return;
     }
+    final seconds = delay.inSeconds;
     if (mounted && seconds > 0) {
       setState(() => _status = 'PC unavailable · retrying in ${seconds}s');
     }
-    _reconnectTimer = Timer(Duration(seconds: seconds), () async {
+    _reconnectTimer = Timer(delay, () async {
       _reconnectTimer = null;
       if (!mounted || !_autoReconnectEnabled || _connected) return;
       if (_busy) {

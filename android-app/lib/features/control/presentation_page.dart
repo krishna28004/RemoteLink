@@ -28,7 +28,8 @@ class _PresentationPageState extends State<PresentationPage>
   Timer? _aimTimer;
   Offset? _pendingPosition;
   bool _releaseAfterCommand = false;
-  String _status = 'Open a presentation in Microsoft PowerPoint on the PC, then tap Start slide show. Uses your current connection.';
+  String _status =
+      'Open a presentation in Microsoft PowerPoint on the PC, then tap Start slide show. Uses your current connection.';
   String? _commandError;
 
   @override

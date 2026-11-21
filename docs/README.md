@@ -22,6 +22,7 @@ The app is pre-release. Follow the setup guide that matches your build. Temporar
 ## Verify and release
 
 - [Current test matrix](../TEST_MATRIX.md)
+- [Reliability audit and acceptance](engineering/RELIABILITY_ACCEPTANCE.md)
 - [Release checklist](../RELEASE_CHECKLIST.md)
 - [Deployment guide](../DEPLOYMENT_GUIDE.md)
 - [Security policy](../SECURITY.md)

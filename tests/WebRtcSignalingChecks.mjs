@@ -81,7 +81,7 @@ try {
   for (let i = 0; ; i++) {
     if (instance.exitCode !== null) throw Error("Isolated signaling service exited");
     try { await call("/health", { method: "GET" }); break; }
-    catch (error) { if (i === 30) throw error; await wait(200); }
+    catch (error) { if (i === 150) throw error; await wait(200); }
   }
   const pc = identity();
   const phone = identity();

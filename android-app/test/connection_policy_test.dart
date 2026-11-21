@@ -4,6 +4,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:remotelink_android/core/connection_policy.dart';
 
 void main() {
+  test('resume rejects stale control after one hour and twenty-four hours', () {
+    final ready = DateTime.utc(2026, 1, 1);
+    expect(hasRecentControlResponse(ready, null), isFalse);
+    expect(
+      hasRecentControlResponse(ready.add(const Duration(seconds: 10)), ready),
+      isTrue,
+    );
+    for (final age in [const Duration(hours: 1), const Duration(hours: 24)]) {
+      final resumed = ready.add(age);
+      expect(hasRecentControlResponse(resumed, ready), isFalse);
+      expect(hasRecentControlResponse(resumed, resumed), isTrue);
+    }
+    expect(
+      hasRecentControlResponse(
+        ready.subtract(const Duration(seconds: 1)),
+        ready,
+      ),
+      isFalse,
+    );
+  });
   test('certificate-pinned private route wins for ordinary control', () {
     expect(
       connectionRoutes(

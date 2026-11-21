@@ -90,6 +90,22 @@ try
     Check(registry.SetPresence(pcCredential!, false).Status == RegistryStatus.Ok, "PC offline state accepted");
     clock.Advance(TimeSpan.FromHours(12));
     Check(!registry.IsPcCredential(pcCredential), "PC session credential expires");
+    foreach (var gap in new[] { TimeSpan.FromHours(1), TimeSpan.FromHours(24) })
+    {
+        clock.Advance(gap);
+        registry = new DeviceRegistry(file, clock);
+        var remembered = registry.BeginPhone(pcId, secondPhoneId, secondPhoneKey);
+        Check(remembered.Status == RegistryStatus.Ok,
+            $"approved identity persists after restart and {gap.TotalHours} hours without a new QR");
+        Check(registry.CompletePhone(pcId, secondPhoneId, remembered.Nonce!,
+            Sign(secondPhone, remembered.Transcript!), out var renewedPhone).Status == RegistryStatus.Ok &&
+            registry.AuthenticatePhone(renewedPhone!, pcId).Status == RegistryStatus.Ok,
+            "fresh signed challenge establishes a new phone session");
+        Check(registry.AuthenticatePhone(phoneCredential!, pcId).Status == RegistryStatus.Unauthorized,
+            "old credentials remain unusable after session renewal");
+        Check(registry.BeginPhone(pcId, phoneId, phoneKey).Status == RegistryStatus.Unauthorized,
+            "revocation persists across restart and elapsed time");
+    }
     Console.WriteLine("RemoteRegistryChecks passed.");
 }
 finally { Directory.Delete(root, true); }

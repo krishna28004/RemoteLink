@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:pointycastle/export.dart';
 
 import 'device_identity.dart';
+import 'connection_policy.dart';
 import 'lan_client.dart';
 import 'trusted_pc_store.dart';
 
@@ -71,6 +72,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   bool get connected =>
       !_closed &&
       _authorized &&
+      hasRecentControlResponse(DateTime.now(), _pongAt) &&
       _input?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   @override
@@ -448,6 +450,12 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         });
       },
       onError: (Object error) {
+        if (_closed) return;
+        if (connected) {
+          // The authenticated input/media path is independent of signaling.
+          // A stable negotiated video slot can still replace its capture track.
+          return;
+        }
         if (!_ready.isCompleted) _ready.completeError(error);
         onStatus('Remote signaling connection failed.');
       },
@@ -863,18 +871,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
             RegExp(r'^video/[a-zA-Z0-9.-]{1,24}$').hasMatch(codec))
           'codec': codec,
       };
-      final frames =
-          (video.values['framesDecoded'] ?? video.values['framesReceived']);
-      if (_screenSourceApproved &&
-          !_screenShareActive.value &&
-          frames is num &&
-          frames > 0 &&
-          _screenRenderer?.srcObject != null) {
-        _screenDeadline?.cancel();
-        _screenShareActive.value = true;
-        _screenStatus.value = 'Live desktop';
-        _firstFrameMs ??= _screenStart.elapsedMilliseconds;
-      }
+      // RTP counters are diagnostic, and may be cumulative across captures.
+      // Only the renderer's first-frame callback can mark video visible.
     } catch (_) {
       // Optional statistics must never interrupt the authorized peer.
     } finally {
@@ -992,16 +990,25 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _heartbeat?.cancel();
     _screenDeadline?.cancel();
     _screenGeneration++;
-    await _signalSubscription?.cancel();
-    await _signal?.close();
-    await _input?.close();
-    await _motion?.close();
-    await _peer?.close();
+    _http.close(force: true);
+    Future<void> release(Future<dynamic>? operation) async {
+      try {
+        await operation?.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // Continue releasing other resources after a failed transport/plugin.
+      }
+    }
+
+    await release(_signalSubscription?.cancel());
+    await release(_signal?.close());
+    await release(_input?.close());
+    await release(_motion?.close());
+    await release(_peer?.close());
     _screenRenderer?.srcObject = null;
-    await _screenRenderer?.dispose();
+    await release(_screenRenderer?.dispose());
     _screenRenderer = null;
-    await _ownedScreenStream?.dispose();
-    await _peer?.dispose();
+    await release(_ownedScreenStream?.dispose());
+    await release(_peer?.dispose());
     _screenShareActive.dispose();
     _screenStatus.dispose();
     _presentationLaser.dispose();
@@ -1015,6 +1022,10 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _pendingPresentationResults.clear();
     _http.close(force: true);
     if (!_ready.isCompleted) {
+      // Teardown can happen before connect() starts awaiting readiness.
+      // Existing awaiters still receive the error; an abandoned client does not
+      // raise an unhandled asynchronous exception during navigation/disposal.
+      _ready.future.ignore();
       _ready.completeError(StateError('Remote session closed.'));
     }
   }

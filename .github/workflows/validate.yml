@@ -37,7 +37,9 @@ jobs:
         with:
           channel: stable
           cache: true
-          cache-dependency-path: android-app/pubspec.lock
+      - name: Resolve Flutter dependencies
+        working-directory: android-app
+        run: flutter pub get
       - name: Check Dart formatting
         working-directory: android-app
         run: dart format --output=none --set-exit-if-changed lib test
@@ -89,3 +91,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check windows-tray/RemoteWeb/receiver.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Authenticated WebRTC signaling regression
+        shell: pwsh
+        run: node tests/WebRtcSignalingChecks.mjs
