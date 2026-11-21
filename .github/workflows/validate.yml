@@ -94,3 +94,14 @@ jobs:
       - name: Authenticated WebRTC signaling regression
         shell: pwsh
         run: node tests/WebRtcSignalingChecks.mjs
+      - name: Browser media transport regression
+        shell: pwsh
+        run: node tests/WebRtcMediaChecks.mjs
+      - name: Pairing and presentation end-to-end checks
+        shell: pwsh
+        run: |
+          $env:REMOTELINK_ASSEMBLY = (Resolve-Path 'windows-companion/bin/Release/net10.0/RemoteLink.Companion.dll').Path
+          node scripts/PairingCheck.mjs dotnet 5088
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/PairingCheck.mjs dotnet 5089 --presentation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

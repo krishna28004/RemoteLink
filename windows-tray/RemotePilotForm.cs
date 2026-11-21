@@ -40,6 +40,10 @@ internal sealed class RemotePilotForm : Form
     private readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
     private readonly System.Windows.Forms.Timer sleepStopTimer = new() { Interval = 2200 };
     private System.Threading.Timer? presenceTimer;
+    private System.Threading.Timer? authorizationTimer;
+    private volatile bool authorizationValid;
+    private long lastAuthorizationCheck;
+    private int authorizationCheckBusy;
     private readonly Pairing pairing = new();
     private readonly string pauseFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "control-paused");
@@ -50,6 +54,7 @@ internal sealed class RemotePilotForm : Form
     private long lastHeartbeat;
     private string? expectedCode;
     private string? challenge;
+    private string? verifiedChallenge;
     private string? roomId;
     private PilotIdentity? identity;
     private string? pcCredential;
@@ -482,7 +487,7 @@ internal sealed class RemotePilotForm : Form
                 action = command.Value,
                 status = result == InputResult.Accepted ? "accepted" : "rejected",
                 running = presentation.Running,
-                laser = presentation.Laser,
+                laser = presentationInput?.LaserEnabled ?? presentation.Laser,
                 slide = presentation.Slide,
                 error = presentation.Error
             }));
@@ -578,6 +583,7 @@ internal sealed class RemotePilotForm : Form
                 Stop("The connecting phone is not the approved device that requested this session.");
                 return;
             }
+            verifiedChallenge = nonce;
             if (trustedPhoneId is not null) OpenLease();
             else
             {
@@ -592,6 +598,11 @@ internal sealed class RemotePilotForm : Form
     private void OpenLease()
     {
         if (terminated || lease is not null || DateTimeOffset.UtcNow >= expires || File.Exists(pauseFile)) return;
+        if (verifiedChallenge is null)
+        {
+            Stop("The phone did not complete the signed Windows identity check.");
+            return;
+        }
         string credential = pairing.CreateDeviceSession(trustedPhoneId!)!;
         lease = pairing.Connect(credential, null, out _) ?? throw new InvalidOperationException("Could not open input lease.");
         // Room invitations expire quickly; an authenticated control session has
@@ -601,8 +612,10 @@ internal sealed class RemotePilotForm : Form
         presentationInput?.Dispose();
         var presenter = new PresentationInput();
         presentationInput = presenter;
-        input = new ControlInputSession(command => DateTimeOffset.UtcNow < expires && !File.Exists(pauseFile) &&
-            pairing.Apply(approved, () => presenter.TrySend(command)));
+        authorizationValid = true;
+        lastAuthorizationCheck = Stopwatch.GetTimestamp();
+        input = new ControlInputSession(command => DateTimeOffset.UtcNow < expires && authorizationValid &&
+            !File.Exists(pauseFile) && pairing.Apply(approved, () => presenter.TrySend(command)));
         lastHeartbeat = Stopwatch.GetTimestamp();
         enable.Enabled = false;
         revoke.Enabled = true;
@@ -611,7 +624,57 @@ internal sealed class RemotePilotForm : Form
         link.Clear();
         status.Text = "Phone connected. Close this window to stop control.";
         Log("control", "connected");
-        Send("""{"v":1,"type":"ready"}""");
+        authorizationTimer ??= new System.Threading.Timer(
+            async _ => await CheckAuthorizationAsync(),
+            null,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(2));
+        Send(JsonSerializer.Serialize(new
+        {
+            v = 1,
+            type = "ready",
+            nonce = verifiedChallenge
+        }));
+        verifiedChallenge = null;
+    }
+
+    private async Task CheckAuthorizationAsync()
+    {
+        if (terminated || trustedPhoneId is null || pcCredential is null || remoteOrigin is null || identity is null)
+            return;
+        if (Interlocked.CompareExchange(ref authorizationCheckBusy, 1, 0) != 0) return;
+        try
+        {
+            var revocations = await Call<Revocations>(HttpMethod.Get,
+                remoteOrigin + "/v1/devices/pc/" + identity.DeviceId + "/revocations", pcCredential);
+            if (revocations?.PhoneIds.Contains(trustedPhoneId, StringComparer.OrdinalIgnoreCase) == true)
+            {
+                StopOnUiThread("Phone access was revoked on the RemoteLink service.");
+                return;
+            }
+            authorizationValid = true;
+            lastAuthorizationCheck = Stopwatch.GetTimestamp();
+        }
+        catch (HttpRequestException error) when (error.StatusCode is
+            System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound)
+        {
+            StopOnUiThread("The RemoteLink service no longer authorizes this phone.");
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or IOException or InvalidOperationException)
+        {
+            // A short network interruption is tolerated; remote input fails
+            // closed after 30 seconds without a successful authoritative check.
+            if (Stopwatch.GetElapsedTime(lastAuthorizationCheck) >= TimeSpan.FromSeconds(30))
+                StopOnUiThread("Could not confirm phone authorization. Remote control stopped.");
+        }
+        finally { Interlocked.Exchange(ref authorizationCheckBusy, 0); }
+    }
+
+    private void StopOnUiThread(string reason)
+    {
+        if (terminated) return;
+        if (IsHandleCreated) BeginInvoke(() => Stop(reason));
+        else Stop(reason);
     }
 
     private void Send(string message) => browser!.CoreWebView2.PostWebMessageAsString(message);
@@ -627,6 +690,10 @@ internal sealed class RemotePilotForm : Form
         if (lease is not null) pairing.Release(lease);
         lease = null;
         input = null;
+        authorizationValid = false;
+        authorizationTimer?.Dispose();
+        authorizationTimer = null;
+        verifiedChallenge = null;
         presentationInput?.Dispose();
         presentationInput = null;
         stopped.Cancel();
@@ -661,6 +728,7 @@ internal sealed class RemotePilotForm : Form
         watchdog.Dispose();
         sleepStopTimer.Dispose();
         presenceTimer?.Dispose();
+        authorizationTimer?.Dispose();
         http.Dispose();
         identity?.Dispose();
         stopped.Dispose();
@@ -672,4 +740,5 @@ internal sealed class RemotePilotForm : Form
     private sealed record ChallengeResponse(string Nonce);
     private sealed record CredentialResponse(string Credential);
     private sealed record PhoneProof(string DeviceId, string PublicKey, string Signature);
+    private sealed record Revocations(string[] PhoneIds);
 }

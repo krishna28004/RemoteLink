@@ -236,9 +236,9 @@ try {
   if (checkPresentation) {
     const requestId = randomBytes(16).toString("hex");
     const result = expectFrame(socket, [], new RegExp(
-      '"type":"presentation-result","requestId":"' + requestId + '","status":"accepted"'));
+      '"type":"present-result".*"requestId":"' + requestId + '".*"status":"accepted"'));
     // Turning off an idle laser confirms the command path without touching foreground input.
-    sendControl(socket, { v: 1, type: "presentation", action: "laser-off", requestId });
+    sendControl(socket, { v: 1, type: "present", action: "laser-off", requestId });
     await result;
     console.log("PASS: approved WebSocket advertised the laser and acknowledged its toggle.");
   }

@@ -110,6 +110,31 @@ try {
   host.send(JSON.stringify({ type: "description", description: { type: "answer", sdp: "v=0\r\n" } }));
   assert.equal(JSON.parse((await answer)[0].data).description.type, "answer");
   console.log("PASS: authenticated signaling forwards SDP after Chromium's end-of-candidates marker");
+
+  const revocationsBefore = await call("/v1/devices/pc/" + pc.deviceId + "/revocations",
+    { method: "GET", token: pcToken });
+  assert.deepEqual(revocationsBefore.phoneIds, []);
+  const closed = Promise.all([
+    once(host, "close", { signal: AbortSignal.timeout(5000) }),
+    once(mobile, "close", { signal: AbortSignal.timeout(5000) })
+  ]);
+  const revoked = await fetch(base + "/v1/devices/phone/" + phone.deviceId, {
+    method: "DELETE", headers: { Authorization: "Bearer " + pcToken }
+  });
+  assert.equal(revoked.status, 204);
+  await closed;
+  const revocations = await call("/v1/devices/pc/" + pc.deviceId + "/revocations",
+    { method: "GET", token: pcToken });
+  assert(revocations.phoneIds.includes(phone.deviceId));
+  const roomAfterRevoke = await fetch(base + path, {
+    headers: { Authorization: "Bearer " + room.hostToken }
+  });
+  assert.equal(roomAfterRevoke.status, 404);
+  const reconnect = await fetch(base + requests, {
+    method: "POST", headers: { Authorization: "Bearer " + phoneToken }
+  });
+  assert.equal(reconnect.status, 401);
+  console.log("PASS: revocation closed the active room and rejected the revoked phone");
 } finally {
   for (const socket of sockets) socket.close();
   instance.kill();

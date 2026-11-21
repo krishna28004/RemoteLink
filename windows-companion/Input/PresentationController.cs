@@ -34,6 +34,25 @@ internal static class PresentationController
         return status.Error is null;
     }
 
+    // Native shortcut injection does not go through COM, so it must publish the
+    // state it changed; otherwise the phone receives a successful action with a
+    // stale laser/slide acknowledgement.
+    public static void NoteNativeAction(string action, bool success)
+    {
+        if (!success) return;
+        lock (gate)
+        {
+            last = action switch
+            {
+                "start" => last with { Running = true, Slide = 1, Laser = false, Error = null },
+                "end" or "stop" => new PresentationStatus(false, false, 0, null),
+                "laser-on" => last with { Laser = true, Error = null },
+                "laser-off" => last with { Laser = false, Error = null },
+                _ => last
+            };
+        }
+    }
+
     public static PresentationStatus GetStatus()
     {
         var status = Run("status");

@@ -22,6 +22,7 @@ setup/Windows/
 *.key
 *.jks
 *.keystore
+**/key.properties
 *.mobileprovision
 **/local.properties
 **/secrets.json

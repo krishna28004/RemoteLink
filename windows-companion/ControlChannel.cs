@@ -6,7 +6,8 @@ namespace RemoteLink.Companion;
 
 internal static class ControlChannel
 {
-    private static readonly byte[] Ready = Encoding.UTF8.GetBytes("""{"v":1,"type":"ready"}""");
+    private static readonly byte[] Ready = Encoding.UTF8.GetBytes(
+        """{"v":1,"type":"ready","presentation":true,"presentationLaser":true,"screenShare":true,"sleep":true}""");
     private static readonly byte[] InputUnavailable =
         Encoding.UTF8.GetBytes("""{"v":1,"type":"error","code":"input-unavailable"}""");
 

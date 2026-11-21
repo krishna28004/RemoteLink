@@ -95,16 +95,30 @@ void main() {
     expect(reconnectDelay(5, .5), isNull);
   });
 
-  test('local rejection or pause stops fallback', () {
+  test('authentication rejection or pause stops fallback on every route', () {
     final rejected = HttpException('/api/v1/device/session returned 401.');
     expect(stopConnectionFallback(ConnectionRoute.local, rejected), isTrue);
-    expect(stopConnectionFallback(ConnectionRoute.remote, rejected), isFalse);
+    expect(stopConnectionFallback(ConnectionRoute.remote, rejected), isTrue);
+    expect(
+      stopConnectionFallback(
+        ConnectionRoute.remote,
+        HttpException('/v1/connections/id returned HTTP 403.'),
+      ),
+      isTrue,
+    );
     expect(
       stopConnectionFallback(
         ConnectionRoute.remote,
         HttpException('/v1/connections/id returned HTTP 423.'),
       ),
       isTrue,
+    );
+    expect(
+      stopConnectionFallback(
+        ConnectionRoute.remote,
+        const SocketException('network unreachable'),
+      ),
+      isFalse,
     );
   });
 }

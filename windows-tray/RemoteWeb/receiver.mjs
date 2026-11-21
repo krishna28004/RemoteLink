@@ -146,12 +146,18 @@ stopButton.addEventListener("click", stopScreenShare);
 
 bridge.addEventListener("message", ({ data }) => {
   if (typeof data !== "string" || reliable?.readyState !== "open") return;
-  if (data === '{"v":1,"type":"ready"}') {
-    authorized = true;
-    shareButton.disabled = !peer || !screenSender || Boolean(sharedStream);
-    screenStatus.textContent = screenSender
-      ? "Approved phone connected. Screen sharing is off."
-      : "Control connected. This client did not offer desktop view; use the RemoteLink Android app for screen sharing.";
+  try {
+    const frame = JSON.parse(data);
+    if (frame?.type === "ready") {
+      authorized = true;
+      shareButton.disabled = !peer || !screenSender || Boolean(sharedStream);
+      screenStatus.textContent = screenSender
+        ? "Approved phone connected. Screen sharing is off."
+        : "Control connected. This client did not offer desktop view; use the RemoteLink Android app for screen sharing.";
+    }
+  } catch {
+    // Forward only valid control frames; the companion validates all input.
+    return;
   }
   reliable.send(data);
 });

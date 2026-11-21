@@ -54,10 +54,9 @@ int? connectionHttpStatus(Object error) {
   return match == null ? null : int.parse(match.group(1)!);
 }
 
-// The local companion owns approval. A verified rejection there should stop
-// ordinary route switching. Remote registry rejection can also mean the
-// companion has not synced yet. The local route still authenticates separately.
+// Authentication failures are terminal on every route. A revoked or paused
+// phone must not be able to downgrade from remote WebRTC to the local LAN path.
 bool stopConnectionFallback(ConnectionRoute route, Object error) {
   final status = connectionHttpStatus(error);
-  return status == 423 || (status == 401 && route != ConnectionRoute.remote);
+  return status == 401 || status == 403 || status == 423;
 }

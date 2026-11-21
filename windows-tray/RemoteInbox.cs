@@ -107,12 +107,30 @@ internal sealed class RemoteInbox : IDisposable
             "RemoteLink");
         string pilotFolder = Path.Combine(root, "remote-pilot");
         var approved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var stores = new List<DeviceStore>();
         foreach (string storePath in new[] { Path.Combine(root, "trusted-devices.dat"),
                      Path.Combine(pilotFolder, "phones.dpapi") })
         {
             var store = new DeviceStore(storePath);
+            stores.Add(store);
             foreach (TrustedDevice device in store.List())
                 approved[device.Id] = device.PublicKey;
+        }
+
+        try
+        {
+            var revocations = await RequestAsync<Revocations>(HttpMethod.Get,
+                "/v1/devices/pc/" + identity.DeviceId + "/revocations", credential);
+            foreach (string phoneId in revocations?.PhoneIds ?? [])
+            {
+                approved.Remove(phoneId);
+                foreach (var store in stores) store.Revoke(phoneId);
+            }
+        }
+        catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            // Older signaling builds do not expose the tombstone list. The
+            // server still rejects a revoked key; keep syncing the rest.
         }
 
         foreach (var phone in approved)
@@ -179,4 +197,5 @@ internal sealed class RemoteInbox : IDisposable
 
     private sealed record Challenge(string Nonce);
     private sealed record CredentialResponse(string Credential);
+    private sealed record Revocations(string[] PhoneIds);
 }

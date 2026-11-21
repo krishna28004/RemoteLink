@@ -48,7 +48,8 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
         lock (gate)
         {
             if (!ValidId(pcId) || !ValidId(phoneId) || !ValidPublicKey(publicKey)) return RegistryResult.Invalid;
-            if (!pcs.TryGetValue(pcId, out var pc) || !pc.Phones.TryGetValue(phoneId, out var key) || key != publicKey)
+            if (!pcs.TryGetValue(pcId, out var pc) || !pc.Phones.TryGetValue(phoneId, out var key) || key != publicKey ||
+                pc.RevokedPhones.ContainsKey(phoneId))
                 return RegistryResult.Unauthorized;
             return Begin("phone:" + pcId + ":" + phoneId, "phone", pcId + ":" + phoneId, publicKey);
         }
@@ -60,7 +61,8 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
         {
             credential = null;
             if (!ValidId(pcId) || !ValidId(phoneId) ||
-                !Consume("phone:" + pcId + ":" + phoneId, "phone", pcId + ":" + phoneId, nonce, signature, out _))
+                !Consume("phone:" + pcId + ":" + phoneId, "phone", pcId + ":" + phoneId, nonce, signature, out _) ||
+                !pcs.TryGetValue(pcId, out var pc) || pc.RevokedPhones.ContainsKey(phoneId))
                 return RegistryResult.Unauthorized;
             credential = Issue("phone", pcId, phoneId);
             return RegistryResult.Ok;
@@ -74,6 +76,7 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
             if (!TrySession(pcCredential, "pc", out var pcId) || !ValidId(phoneId) || !ValidPublicKey(publicKey))
                 return RegistryResult.Unauthorized;
             var pc = pcs[pcId!];
+            if (pc.RevokedPhones.ContainsKey(phoneId)) return RegistryResult.Conflict;
             if (pc.Phones.TryGetValue(phoneId, out var old) && old != publicKey) return RegistryResult.Conflict;
             if (!pc.Phones.ContainsKey(phoneId) && pc.Phones.Count >= 32) return RegistryResult.Invalid;
             pc.Phones[phoneId] = publicKey;
@@ -82,15 +85,39 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
         }
     }
 
-    public RegistryResult RevokePhone(string pcCredential, string phoneId)
+    public RegistryResult RevokePhone(string pcCredential, string phoneId) =>
+        RevokePhone(pcCredential, phoneId, out _);
+
+    public RegistryResult RevokePhone(string pcCredential, string phoneId, out string? pcId)
     {
         lock (gate)
         {
-            if (!TrySession(pcCredential, "pc", out var pcId) || !ValidId(phoneId)) return RegistryResult.Unauthorized;
-            if (!pcs[pcId!].Phones.Remove(phoneId)) return RegistryResult.NotFound;
+            pcId = null;
+            if (!TrySession(pcCredential, "pc", out var sessionPcId) || !ValidId(phoneId)) return RegistryResult.Unauthorized;
+            pcId = sessionPcId;
+            string owner = sessionPcId!;
+            var pc = pcs[owner];
+            bool existed = pc.Phones.Remove(phoneId);
+            bool alreadyRevoked = pc.RevokedPhones.ContainsKey(phoneId);
+            if (!existed && !alreadyRevoked) return RegistryResult.NotFound;
+            // Tombstones are persisted so the PC's periodic trusted-phone sync
+            // cannot silently re-authorize a device the owner revoked.
+            pc.RevokedPhones[phoneId] = clock.GetUtcNow();
             Save(path, pcs);
-            foreach (string token in sessions.Where(x => x.Value.Kind == "phone" && x.Value.PcId == pcId && x.Value.PhoneId == phoneId)
+            foreach (string token in sessions.Where(x => x.Value.Kind == "phone" && x.Value.PcId == owner && x.Value.PhoneId == phoneId)
                 .Select(x => x.Key).ToArray()) sessions.Remove(token);
+            return RegistryResult.Ok;
+        }
+    }
+
+    public RegistryResult RevokedPhones(string pcCredential, string pcId, out string[] phoneIds)
+    {
+        lock (gate)
+        {
+            phoneIds = [];
+            if (!TrySession(pcCredential, "pc", out var sessionPcId) || sessionPcId != pcId ||
+                !pcs.TryGetValue(pcId, out var pc)) return RegistryResult.Unauthorized;
+            phoneIds = pc.RevokedPhones.Keys.Order(StringComparer.Ordinal).ToArray();
             return RegistryResult.Ok;
         }
     }
@@ -185,7 +212,8 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
         { sessions.Remove(hash); return false; }
         if (session.PhoneId is not null)
         {
-            if (!pcs.TryGetValue(session.PcId, out var pc) || !pc.Phones.ContainsKey(session.PhoneId))
+            if (!pcs.TryGetValue(session.PcId, out var pc) || !pc.Phones.ContainsKey(session.PhoneId) ||
+                pc.RevokedPhones.ContainsKey(session.PhoneId))
             { sessions.Remove(hash); return false; }
         }
         pcId = session.PcId;
@@ -251,10 +279,13 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
 
     private sealed record Pending(string Kind, string Subject, string PublicKey, string Nonce, DateTimeOffset Expires);
     private sealed record Session(string Kind, string PcId, string? PhoneId, DateTimeOffset Expires);
-    private sealed class PcRecord(string publicKey, Dictionary<string, string> phones)
+    private sealed class PcRecord(string publicKey, Dictionary<string, string> phones,
+        Dictionary<string, DateTimeOffset>? revokedPhones = null)
     {
         public string PublicKey { get; } = publicKey;
         public Dictionary<string, string> Phones { get; } = phones;
+        public Dictionary<string, DateTimeOffset> RevokedPhones { get; } =
+            revokedPhones ?? new(StringComparer.OrdinalIgnoreCase);
     }
 }
 

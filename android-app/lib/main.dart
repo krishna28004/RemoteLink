@@ -323,60 +323,75 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       if (disconnected) _scheduleReconnect(device);
     }
 
-    final RemoteLinkInputClient client =
+    final hasRemote =
         device.remoteOrigin != null &&
-            device.remotePcId != null &&
-            device.remotePcKey != null
-        ? RemoteLinkRemoteClient(device, onStatus: onStatus)
-        : RemoteLinkLanClient(link, onStatus: onStatus);
+        device.remotePcId != null &&
+        device.remotePcKey != null;
+    final routes = connectionRoutes(
+      origin,
+      hasPrivateCertificate: device.certificatePem != null,
+      hasRemoteIdentity: hasRemote,
+      preferScreenView: false,
+    );
+    RemoteLinkInputClient? candidate;
     try {
       if (previous != null) await previous.close();
-      if (!mounted || generation != _connectionGeneration) {
-        await client.close();
-        return;
-      }
-      _client = client;
-      if (client is RemoteLinkRemoteClient) {
+      Object? lastError;
+      for (final route in routes) {
+        if (!mounted || generation != _connectionGeneration) return;
+        final client = route == ConnectionRoute.remote
+            ? RemoteLinkRemoteClient(device, onStatus: onStatus)
+            : RemoteLinkLanClient(link, onStatus: onStatus);
+        candidate = client;
         try {
-          await client.connect();
+          _client = client;
+          if (client is RemoteLinkRemoteClient) {
+            await client.connect();
+          } else if (client is RemoteLinkLanClient) {
+            await client.authenticateDevice(
+              id: device.id,
+              signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
+                device.privateScalarHex,
+                '${device.id}:$nonce',
+              ),
+            );
+            await client.connect();
+          }
+          if (!mounted || generation != _connectionGeneration) {
+            await client.close();
+            return;
+          }
+          if (_client?.connected != true) {
+            throw const SocketException(
+              'The control session closed during connection.',
+            );
+          }
+          if (mounted) {
+            setState(() {
+              _connected = true;
+              _selectedPcId = device.id;
+              _status = 'Connected to ${device.name}.';
+            });
+            _reconnectAttempt = 0;
+            unawaited(_trustedPcStore.select(device.id));
+          }
+          return;
         } catch (error) {
-          // Signaling/WebRTC can fail for reasons the phone cannot repair
-          // (stale Quick Tunnel, blocked UDP, revoked service identity). Keep
-          // pointer control available over the saved LAN route when possible.
+          lastError = error;
           await client.close();
-          await _connectLanFallback(device, link, onStatus, error);
+          if (!mounted || generation != _connectionGeneration) return;
+          // Never downgrade to another transport after a 401/403/423. A revoked
+          // or paused identity is terminal until the owner re-approves it.
+          if (stopConnectionFallback(route, error)) rethrow;
         }
-      } else if (client is RemoteLinkLanClient) {
-        await client.authenticateDevice(
-          id: device.id,
-          signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
-            device.privateScalarHex,
-            '${device.id}:$nonce',
-          ),
-        );
-        await client.connect();
       }
-      if (!mounted || generation != _connectionGeneration) return;
-      if (_client?.connected != true) {
-        throw const SocketException(
-          'The control session closed during connection.',
-        );
-      }
-      if (mounted) {
-        setState(() {
-          _connected = true;
-          _selectedPcId = device.id;
-          _status = 'Connected to ${device.name}.';
-        });
-        _reconnectAttempt = 0;
-        unawaited(_trustedPcStore.select(device.id));
-      }
+      if (lastError != null) throw lastError;
     } catch (error) {
       if (!mounted || generation != _connectionGeneration) {
-        await client.close();
+        await (_client ?? candidate)?.close();
         return;
       }
-      await (_client ?? client).close();
+      await (_client ?? candidate)?.close();
       final errorText = error.toString();
       final unauthorized =
           error is HttpException && error.message.contains('401');
@@ -442,34 +457,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       }
       await _connectTrusted(device, automatic: true);
     });
-  }
-
-  Future<void> _connectLanFallback(
-    TrustedPc device,
-    PairingLink link,
-    void Function(String) onStatus,
-    Object remoteError,
-  ) async {
-    onStatus('Remote connection unavailable; trying the saved LAN connection…');
-    final lan = RemoteLinkLanClient(link, onStatus: onStatus);
-    final httpCode = RegExp(r'HTTP [0-9]{3}')
-        .firstMatch(remoteError.toString())
-        ?.group(0);
-    lan.remoteFailure = httpCode ?? remoteError.runtimeType.toString();
-    _client = lan;
-    try {
-      await lan.authenticateDevice(
-        id: device.id,
-        signChallenge: (nonce) => PhoneDeviceIdentity.signChallenge(
-          device.privateScalarHex,
-          '${device.id}:$nonce',
-        ),
-      );
-      await lan.connect();
-    } catch (_) {
-      await lan.close();
-      rethrow;
-    }
   }
 
   Future<void> _forget(TrustedPc device) async {
@@ -607,14 +594,21 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   void _openPresentationMode() {
-    final client = _client;
-    if (client == null) return;
+    if (_client == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => PresentationPage(
           pcName: _selectedPc?.name ?? 'Paired PC',
-          sendAction: client.sendPresentation,
-          sendLaserPosition: client.sendLaserPosition,
+          sendAction: (action) async {
+            final current = _client;
+            if (current == null) {
+              throw StateError(
+                'The connection changed. Return to the control screen and reconnect.',
+              );
+            }
+            return current.sendPresentation(action);
+          },
+          sendLaserPosition: (x, y) => _client?.sendLaserPosition(x, y),
         ),
       ),
     );

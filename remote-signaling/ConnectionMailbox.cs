@@ -36,15 +36,19 @@ internal sealed class ConnectionMailbox(TimeProvider? timeProvider = null)
         }
     }
 
-    public bool Complete(string pcId, string id, string roomId, string invitation)
+    public bool Complete(string pcId, string id, string roomId, string invitation) =>
+        CompleteRequest(pcId, id, roomId, invitation) is not null;
+
+    public Request? CompleteRequest(string pcId, string id, string roomId, string invitation)
     {
         lock (gate)
         {
             Clean();
             if (!requests.TryGetValue(id, out var request) || request.PcId != pcId || request.RoomId is not null)
-                return false;
-            requests[id] = request with { RoomId = roomId, Invitation = invitation };
-            return true;
+                return null;
+            var completed = request with { RoomId = roomId, Invitation = invitation };
+            requests[id] = completed;
+            return completed;
         }
     }
 

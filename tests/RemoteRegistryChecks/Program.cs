@@ -83,6 +83,13 @@ try
     Check(registry.CheckPhone(phoneCredential!, Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), out _).Status == RegistryStatus.Unauthorized,
         "phone cannot query a different PC");
     Check(registry.RevokePhone(pcCredential!, phoneId).Status == RegistryStatus.Ok, "PC revokes phone");
+    Check(registry.RevokePhone(pcCredential!, phoneId).Status == RegistryStatus.Ok,
+        "revocation is idempotent");
+    Check(registry.AuthorizePhone(pcCredential!, phoneId, phoneKey).Status == RegistryStatus.Conflict,
+        "revoked phone cannot be re-added by the trusted-phone sync");
+    var revoked = registry.RevokedPhones(pcCredential!, pcId, out var revokedIds);
+    Check(revoked.Status == RegistryStatus.Ok && revokedIds.Contains(phoneId),
+        "revocation tombstone is visible to the owning PC");
     Check(registry.AuthenticatePhone(phoneCredential!, pcId).Status == RegistryStatus.Unauthorized,
         "phone session is rejected immediately after revocation");
     Check(registry.BeginPhone(pcId, phoneId, phoneKey).Status == RegistryStatus.Unauthorized,
@@ -94,6 +101,16 @@ try
     {
         clock.Advance(gap);
         registry = new DeviceRegistry(file, clock);
+        var pcAfterRestart = registry.BeginPc(pcId, pcKey);
+        var pcLoginAfterRestart = registry.CompletePc(pcId, pcAfterRestart.Nonce!, Sign(pc, pcAfterRestart.Transcript!),
+            out var pcCredentialAfterRestart);
+        Check(pcAfterRestart.Status == RegistryStatus.Ok && pcLoginAfterRestart.Status == RegistryStatus.Ok,
+            "PC re-authenticates after restart");
+        Check(registry.AuthorizePhone(pcCredentialAfterRestart!, phoneId, phoneKey).Status == RegistryStatus.Conflict,
+            "revoked phone cannot be re-added after restart");
+        var revocationAfterRestart = registry.RevokedPhones(pcCredentialAfterRestart!, pcId, out var revokedAfterRestart);
+        Check(revocationAfterRestart.Status == RegistryStatus.Ok && revokedAfterRestart.Contains(phoneId),
+            "revocation tombstone persists across restart");
         var remembered = registry.BeginPhone(pcId, secondPhoneId, secondPhoneKey);
         Check(remembered.Status == RegistryStatus.Ok,
             $"approved identity persists after restart and {gap.TotalHours} hours without a new QR");

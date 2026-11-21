@@ -9,6 +9,7 @@ import 'package:pointycastle/export.dart';
 
 import 'device_identity.dart';
 import 'connection_policy.dart';
+import 'host_proof.dart';
 import 'lan_client.dart';
 import 'trusted_pc_store.dart';
 
@@ -64,6 +65,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   DateTime? _pongAt;
   bool _closed = false;
   bool _authorized = false;
+  final HostProofGate _hostProof = HostProofGate();
   String _roomId = '';
   bool _updatingLocalDescription = false;
   bool _localDescriptionSent = false;
@@ -556,9 +558,27 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         final decoded = jsonDecode(message.text) as Map<String, dynamic>;
         if (decoded['v'] != 1) return;
         if (decoded['type'] == 'challenge') {
+          if (_authorized) return;
+          final nonce = decoded['nonce'];
+          if (nonce is! String ||
+              !_hostProof.offerChallenge(nonce, DateTime.now())) {
+            _failAuthentication(
+              'The PC sent an invalid or replayed identity proof.',
+            );
+            return;
+          }
           onStatus('Verifying the Windows PC identity…');
           unawaited(_answerChallenge(channel, decoded));
         } else if (decoded['type'] == 'ready') {
+          if (_authorized) return;
+          final nonce = decoded['nonce'];
+          if (nonce is! String ||
+              !_hostProof.acceptReady(nonce, DateTime.now())) {
+            _failAuthentication(
+              'The PC did not prove its identity for this session. Reconnect and try again.',
+            );
+            return;
+          }
           _authorized = true;
           _pongAt = DateTime.now();
           if (!_ready.isCompleted) _ready.complete();
@@ -643,13 +663,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       final code = _approvalCode(_roomId, hostFingerprint, phoneFingerprint);
       final nonce = challenge['nonce'] as String;
       final transcript = 'remotelink-host-v1\n$_roomId\n$code\n$nonce';
-      if (!_verifySignature(
-        device.remotePcKey!,
-        transcript,
-        challenge['signature'] as String,
+      if (!HostProofVerifier.verify(
+        publicKey: device.remotePcKey!,
+        transcript: transcript,
+        signature: challenge['signature'] as String,
       )) {
         throw const FormatException(
           'The PC identity proof did not match the QR.',
+        );
+      }
+      if (!_hostProof.markVerified(nonce, DateTime.now())) {
+        throw const FormatException(
+          'The PC identity proof was stale or replayed.',
         );
       }
       final phoneTranscript = 'remotelink-phone-v1\n$_roomId\n$code\n$nonce';
@@ -664,9 +689,17 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       });
       await channel.send(RTCDataChannelMessage('proof:$proof'));
     } catch (error) {
+      _hostProof.reset();
       if (!_ready.isCompleted) _ready.completeError(error);
       onStatus('Remote device verification failed: $error');
     }
+  }
+
+  void _failAuthentication(String message) {
+    _hostProof.reset();
+    _authorized = false;
+    onStatus(message);
+    if (!_ready.isCompleted) _ready.completeError(StateError(message));
   }
 
   String _phonePublicKeyFromStored() => device.effectivePhonePublicKey;
@@ -695,64 +728,6 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         .join()
         .toUpperCase();
     return RegExp(r'.{1,4}').allMatches(hex).map((m) => m[0]).join('-');
-  }
-
-  bool _verifySignature(String publicKey, String transcript, String signature) {
-    try {
-      final spki = base64Decode(publicKey);
-      const prefix = [
-        0x30,
-        0x59,
-        0x30,
-        0x13,
-        0x06,
-        0x07,
-        0x2A,
-        0x86,
-        0x48,
-        0xCE,
-        0x3D,
-        0x02,
-        0x01,
-        0x06,
-        0x08,
-        0x2A,
-        0x86,
-        0x48,
-        0xCE,
-        0x3D,
-        0x03,
-        0x01,
-        0x07,
-        0x03,
-        0x42,
-        0x00,
-      ];
-      if (spki.length != prefix.length + 65) return false;
-      for (var i = 0; i < prefix.length; i++) {
-        if (spki[i] != prefix[i]) return false;
-      }
-      final domain = ECDomainParameters('prime256v1');
-      final point = domain.curve.decodePoint(spki.sublist(prefix.length));
-      final signer = ECDSASigner(SHA256Digest())
-        ..init(
-          false,
-          PublicKeyParameter<ECPublicKey>(ECPublicKey(point, domain)),
-        );
-      final raw = base64Decode(signature);
-      if (raw.length != 64) return false;
-      final r = BigInt.parse(
-        raw.take(32).map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
-        radix: 16,
-      );
-      final s = BigInt.parse(
-        raw.skip(32).map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
-        radix: 16,
-      );
-      return signer.verifySignature(utf8.encode(transcript), ECSignature(r, s));
-    } catch (_) {
-      return false;
-    }
   }
 
   @override
@@ -987,6 +962,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _authorized = false;
+    _hostProof.reset();
     _heartbeat?.cancel();
     _screenDeadline?.cancel();
     _screenGeneration++;

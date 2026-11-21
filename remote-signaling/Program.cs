@@ -150,7 +150,16 @@ app.MapPost("/v1/devices/phone", (PhoneIdentityRequest body, HttpContext http) =
     return RegistryResponse(result);
 });
 app.MapDelete("/v1/devices/phone/{phoneId}", (string phoneId, HttpContext http) =>
-    RegistryResponse(deviceRegistry.RevokePhone(Bearer(http) ?? "", phoneId)));
+{
+    var result = deviceRegistry.RevokePhone(Bearer(http) ?? "", phoneId, out var pcId);
+    if (result.Status == RegistryStatus.Ok && pcId is not null) rooms.RevokePhone(pcId, phoneId);
+    return RegistryResponse(result);
+});
+app.MapGet("/v1/devices/pc/{pcId}/revocations", (string pcId, HttpContext http) =>
+{
+    var result = deviceRegistry.RevokedPhones(Bearer(http) ?? "", pcId, out var phoneIds);
+    return result.Status == RegistryStatus.Ok ? Results.Ok(new { phoneIds }) : Results.Unauthorized();
+});
 app.MapPut("/v1/devices/pc/presence", (PresenceRequest body, HttpContext http) =>
     RegistryResponse(deviceRegistry.SetPresence(Bearer(http) ?? "", body.Online)));
 app.MapGet("/v1/devices/pc/{pcId}/presence", (string pcId, HttpContext http) =>
@@ -177,7 +186,9 @@ app.MapPut("/v1/connections/{pcId}/{requestId}/room", (string pcId, string reque
     return rooms.Access(body.RoomId, room =>
     {
         if (room.Role(body.HostToken) != Peer.Host || room.Invitation is null) return Results.StatusCode(403);
-        if (!connections.Complete(pcId, requestId, body.RoomId, room.Invitation)) return Results.NotFound();
+        if (connections.CompleteRequest(pcId, requestId, body.RoomId, room.Invitation) is not { } completed)
+            return Results.NotFound();
+        room.BindRequest(pcId, completed.PhoneId);
         // The request already authenticated the approved phone to this PC.
         // The WebRTC receiver must still verify its signed device proof before input.
         room.ApproveSession();
@@ -381,6 +392,8 @@ internal sealed class Room
     public string? Invitation { get; set; } = Token();
     public string? PhoneToken { get; set; }
     public string? Code { get; set; }
+    public string? PcId { get; private set; }
+    public string? PhoneId { get; private set; }
     public bool Approved { get; private set; }
     public Description? Offer { get; set; }
     public Description? Answer { get; set; }
@@ -397,6 +410,13 @@ internal sealed class Room
         Match(token, PhoneToken) ? Peer.Phone : Peer.Unknown;
 
     public static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+
+    public void BindRequest(string pcId, string phoneId)
+    {
+        PcId = pcId;
+        PhoneId = phoneId;
+    }
+
     public void ApproveSession()
     {
         Approved = true;
@@ -448,6 +468,20 @@ internal sealed class RoomTable
         rooms.Remove(id);
         return Results.NoContent();
     });
+
+    public void RevokePhone(string pcId, string phoneId)
+    {
+        lock (gate)
+        {
+            foreach (string id in rooms.Where(entry =>
+                         entry.Value.PcId == pcId && entry.Value.PhoneId == phoneId)
+                     .Select(entry => entry.Key).ToArray())
+            {
+                rooms[id].SignalStopped.Cancel();
+                rooms.Remove(id);
+            }
+        }
+    }
 
     public (Room Room, Peer Role)? ClaimSignal(string id, string ticket)
     {
