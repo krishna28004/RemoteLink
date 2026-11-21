@@ -1,9 +1,0 @@
-# RemoteLink video architecture audit
-
-A saved phone first authenticates to signaling with its device key. The normal Windows tray polls for an authorized request, creates a bounded room, and starts a WebView2 receiver. Both peers use short lived signaling tickets for SDP and trickle ICE. The desktop peer checks the phone proof on the reliable DataChannel before enabling Windows input. The WebSocket fallback still uses the existing companion input path.
-
-The live capture source is WebView2 getDisplayMedia. The Windows owner clicks Share this PC screen and picks one display or window. Chromium supplies raw capture frames, encoding and SRTP transport. This application does not use Desktop Duplication, Windows Graphics Capture directly, a frame polling service, or screenshot upload. Multiple monitors are separate choices in the OS picker. A different monitor requires a new share. Resolution changes are handled by the browser capture track within its profile and require physical verification.
-
-Flutter creates a receive-only video transceiver, a reliable input channel and an optional motion channel. The Windows answer reserves a send-only video transceiver with no live source. After capture approval, Windows attaches the owner's selected track. Flutter retains the early track event and waits for an authenticated host share-started message to attach the track to the texture. The first frame callback makes the view live. Stopping share detaches the source while retaining the peer and authorization. Loss of the peer still requires a fresh room and negotiation through the existing reconnect flow.
-
-Screen capture is gated by the existing approved Windows input lease and the OS picker. The app does not request secure desktop access or record the stream. Capture and the peer are released on session closure, Windows lock or logoff, suspend and revocation through the tray.

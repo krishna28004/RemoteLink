@@ -1,36 +1,30 @@
 # First-time setup
 
-## Current development pilot
+RemoteLink is a developer preview. Its temporary mobile-data pilot is not the final consumer installation experience.
 
-The current development setup uses temporary Cloudflare Quick Tunnels. It requires no domain, cloud account, credit card, router configuration, or copied IP address. It is not a permanent RemoteLink service.
+## Same Wi-Fi
 
-One-time Windows prerequisites:
+1. Start the RemoteLink tray on Windows.
+2. In the tray menu, choose **Pair Device**.
+3. In the Android app, scan the QR code and approve the request on Windows.
+4. Later, reopen the app and select the saved PC. Pair again only if you deliberately change the PC address or revoke the phone.
 
-1. Install the official Windows 64-bit `cloudflared` MSI from [Cloudflare Downloads](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
-2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) so the development tray and signaling service can be built.
-3. Open `setup` and double-click `Start RemoteLink.cmd`. It checks prerequisites, builds the existing tray and signaling service, creates an ephemeral provisioning secret in a child-process environment, starts a temporary signaling tunnel plus the controller tunnel, then opens the Windows tray.
-4. Keep the setup window open and the PC awake. Choose **Pair Device** from the Windows tray, scan its fresh QR in the Android app, and approve the phone on Windows. This one-time QR refresh saves the temporary signaling address with the paired PC.
-5. Select the saved PC and connect. Turn off phone Wi-Fi to test from mobile data.
+## Temporary mobile-data pilot
 
-This WebRTC pilot uses public STUN for direct peer connections and has no TURN relay. Some NAT and firewall combinations will block the direct path; the separate temporary HTTP/WebSocket controller tunnel remains available. Both Quick Tunnel addresses change after restart, so pair again after starting a new pilot.
+The pilot exposes the local controller and signaling service through temporary Cloudflare Quick Tunnels. It requires an internet connection on both devices, an awake Windows PC, Cloudflare Tunnel (`cloudflared`), and the .NET 10 SDK. It does not need a domain, card, router port, or cloud account.
 
-For HTTP/WebSocket-only mobile control, `scripts/Start-RemoteLinkPilot.cmd` remains available. That path does not carry screen video.
+1. Install the official [Cloudflare Tunnel connector](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/) and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows.
+2. Open the repository's `setup` folder and double-click **Start RemoteLink.cmd**.
+3. Leave the command window open while using the pilot. Wait for it to report that the tunnels are ready.
+4. In the Windows tray, choose **Pair Device**, scan its current QR with the Android app, and approve the phone.
+5. Select the saved PC. To verify mobile-data access, turn off Wi-Fi on the phone.
 
-If a prerequisite is missing, the setup opens its official download page and tells the user to install it and double-click the launcher again. The Cloudflare MSI and .NET SDK are developer-pilot prerequisites; this is not the final consumer installation experience.
+The tunnel addresses are temporary. If the pilot stops or Windows restarts, launch it again and pair with the new QR when the address changes. The direct WebRTC path uses STUN without TURN, so some networks will not allow a direct peer connection. The temporary controller tunnel can carry pointer and keyboard input; it does not carry desktop video.
 
-## For ordinary users after product deployment
+## Presentation Mode
 
-The intended consumer setup is:
+Connect the phone, open a PowerPoint presentation on Windows, then choose **Presentation Mode** from the phone app menu. Use the slide controls and laser pad while the slide show is open on the PC.
 
-1. Install the signed RemoteLink Windows installer.
-2. Install RemoteLink from its official Android distribution page.
-3. Select **Pair Device**, scan the Windows QR, and approve the phone once.
-4. Select the saved PC and connect.
+## For a normal product release
 
-Users should not install a compiler or network connector, manage environment variables, create cloud resources, or paste URLs. To deliver that experience, the publisher must provide a stable HTTPS/WSS signaling endpoint, TURN service, signed Android release and Windows installer. The product does not yet meet that deployment milestone.
-
-## Service configuration boundary
-
-The temporary pilot needs no secrets from you. It generates a random provisioning key in the local signaling process environment and does not put that key in the Android app, QR code, repository, or logs. Running the WebRTC launcher temporarily exposes the local signaling service through a public Quick Tunnel; stopping the launcher removes that endpoint. Production service secrets must remain in protected service configuration or environment variables.
-
-For tunnel behavior and safety limits, read the [Cloudflare pilot guide](CLOUDFLARE_QUICK_TUNNEL_PILOT.md) and [screen-sharing/setup status](SCREEN_SHARING_AND_SETUP_STATUS.md). For current product gaps, read the [development roadmap](../NEXT_DEVELOPMENT_ROADMAP.md).
+Users should not need a compiler or tunnel connector. A consumer release still needs a signed Windows installer, production-signed Android distribution, stable hosted signaling, and TURN relay service. These are not supplied by the temporary pilot.

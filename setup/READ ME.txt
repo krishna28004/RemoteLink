@@ -1,21 +1,15 @@
-RemoteLink setup
+RemoteLink preview setup
 
-Same Wi-Fi, with no command window
+This repository contains a development preview, not a consumer installer. Read docs/FIRST_TIME_SETUP.md for prerequisites and limitations.
 
-1. Exit the old RemoteLink pilot from the system tray and close its command window.
-2. Open Windows\RemoteLink.Tray.exe from this setup folder. Keep its companion folder beside it. This preview uses the .NET 10 runtimes already installed on the development PC.
-3. Install RemoteLink Android.apk over the existing phone app. Keep the app data.
-4. With both devices on the same private Wi-Fi, open the RemoteLink tray icon near the Windows clock, select Pair Device, scan the QR inside RemoteLink on the phone, and approve it on the PC.
-5. Reopen the phone app to reconnect to the saved PC. The Windows tray starts at Windows sign-in by default. Pair Device is for first setup or changing connection addresses. If Windows Firewall asks, only allow access on private networks.
+Mobile-data pilot
 
-Presentation Mode
+1. Install Cloudflare Tunnel and the .NET 10 SDK from the official links in the setup guide.
+2. Double-click Start RemoteLink.cmd and keep its window open.
+3. Wait until the launcher says the pilot is ready.
+4. Choose Pair Device from the Windows RemoteLink tray, scan its QR in the Android app, and approve the phone on Windows.
+5. Select the saved PC in the app. Disable phone Wi-Fi to test mobile data.
 
-Open a PowerPoint deck on the PC and keep it in front. In the connected phone app, open the menu and select Presentation Mode. Use Start Slide Show, Previous, Next, or End Slide Show. With the Windows slide show in front, turn on Laser pointer and drag on the aiming pad. Turn it off to restore the arrow.
+The tunnel address is temporary. If the launcher stops or Windows restarts, start it again. Scan a new QR if the address changed. This pilot does not provide a stable hosted service or TURN relay.
 
-Temporary mobile-data and Desktop View pilot
-
-Start RemoteLink.cmd starts the optional developer pilot. Pair using its tray QR to use mobile data. The launcher needs Cloudflare Tunnel, the .NET 10 SDK, and an open command window. It checks both public endpoints before reporting that the pilot is ready.
-
-If you exit just the tray, reopen the same Windows tray executable while the pilot command window is still open. RemoteLink resumes its current public address, so the saved phone connection can reconnect. If the pilot itself stops or Windows reboots, start the pilot again and scan its new QR if its addresses changed.
-
-For video, tap Connect for screen view if shown, then Request live screen. On Windows, click Share this PC screen and choose a display or window. Sharing is live once the phone displays the first frame. Keep Windows awake and signed in.
+Same-Wi-Fi pairing and Presentation Mode are also described in docs/FIRST_TIME_SETUP.md. Desktop video is experimental and should not be treated as a working release feature.

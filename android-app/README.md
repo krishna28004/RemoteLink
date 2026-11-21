@@ -1,38 +1,17 @@
-# RemoteLink for Android
+# Android app
 
-RemoteLink is a native Flutter/Dart Android controller for the existing
-RemoteLink Windows companion. The PWA remains available as a separate fallback.
+RemoteLink's Android application is built with Flutter and Dart. It pairs with the Windows companion, stores approved PCs using Android secure storage, and provides touchpad, keyboard, and presentation controls.
 
-## First pairing and future connections
+## Build
 
-1. Start RemoteLink on Windows and choose **Pair Device**.
-2. In the Android app, scan the temporary QR and approve the displayed code on
-   Windows.
-3. The app registers a P-256 phone identity with the companion and stores the
-   private credential using Android secure storage, encrypted with an
-   Android-Keystore-protected key.
-4. Later, select the saved PC in **My PCs**. The app signs a fresh, single-use
-   challenge and requests a new control session without another invitation.
-
-The local pairing QR carries the public CA certificate for the test LAN
-endpoint. The app pins that CA for the paired address and continues validating
-the certificate chain and address. Permanent credentials are not embedded in
-the QR.
-
-**Current scope:** saved-PC reconnect uses the paired HTTPS address. The app is
-not yet integrated with production PC presence or remote session routing, so
-this build does not provide mobile-data or different-network access. The PC
-must be awake and the Windows companion running.
-
-## Build and check
+From this directory:
 
 ```powershell
 flutter pub get
+dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
-flutter build apk --release --split-per-abi
+flutter build apk --release --split-per-abi --target-platform android-arm64
 ```
 
-Use `build\app\outputs\flutter-apk\app-arm64-v8a-release.apk` for most modern
-Android phones. This development build is signed with the local Android debug
-key; a public release needs a managed release key and installer/update path.
+Build output is for development validation. Public distribution requires production signing and a managed release process. See [project status](../docs/PROJECT_STATUS.md) and [contribution checks](../CONTRIBUTING.md).
