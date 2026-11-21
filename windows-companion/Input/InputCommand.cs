@@ -6,7 +6,7 @@ namespace RemoteLink.Companion.Input;
 internal enum InputKind { Move, Click, Scroll, Text, Key, Sleep, Presentation, LaserPosition }
 
 internal readonly record struct InputCommand(
-    InputKind Kind, int X = 0, int Y = 0, string Value = "", string RequestId = "")
+    InputKind Kind, int X = 0, int Y = 0, string Value = "", string RequestId = "", long Sequence = -1)
 {
     private static readonly HashSet<string> PresentationActions = new(StringComparer.Ordinal)
     {
@@ -53,10 +53,12 @@ internal readonly record struct InputCommand(
             }
             switch (ReadString(fields, "type"))
             {
-                case "move" when fields.Count == 4
+                case "move" when fields.Count is 4 or 5
+                    && (fields.Count == 4 || fields.ContainsKey("seq"))
                     && ReadNumber(fields, "dx", 512, out int dx)
-                    && ReadNumber(fields, "dy", 512, out int dy):
-                    command = new(InputKind.Move, dx, dy);
+                    && ReadNumber(fields, "dy", 512, out int dy)
+                    && ReadSequence(fields, out long sequence):
+                    command = new(InputKind.Move, dx, dy, Sequence: sequence);
                     return true;
                 case "scroll" when fields.Count == 4
                     && ReadNumber(fields, "x", 16, out int x)
@@ -112,5 +114,12 @@ internal readonly record struct InputCommand(
         result = 0;
         return fields.TryGetValue(name, out var field) && field.ValueKind == JsonValueKind.Number
             && field.TryGetInt32(out result) && result >= -limit && result <= limit;
+    }
+
+    private static bool ReadSequence(Dictionary<string, JsonElement> fields, out long sequence)
+    {
+        sequence = -1;
+        if (!fields.TryGetValue("seq", out var field)) return true;
+        return field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out sequence) && sequence >= 0;
     }
 }

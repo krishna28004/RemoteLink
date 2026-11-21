@@ -13,6 +13,8 @@ internal sealed class ControlInputSession(
 {
     private readonly Lock gate = new();
     private readonly Stopwatch window = Stopwatch.StartNew();
+    private const int MaxMessagesPerSecond = 240;
+    private const int MaxDiscretePerSecond = 30;
     private int messages;
     private int discrete;
     private bool unavailableReported;
@@ -20,6 +22,7 @@ internal sealed class ControlInputSession(
     private readonly Queue<string> presentationHistory = new();
     private long acceptedEvents;
     private long acceptedMoves;
+    private long lastMoveSequence = -1;
     private double lastApplyMilliseconds;
 
     public (long Events, long Moves, double ApplyMilliseconds) Diagnostics
@@ -39,15 +42,21 @@ internal sealed class ControlInputSession(
                 window.Restart();
                 messages = discrete = 0;
             }
-            if (++messages > 120) return InputResult.RateLimited;
+            if (++messages > MaxMessagesPerSecond)
+                return motionOnly ? InputResult.Ignored : InputResult.RateLimited;
             if (!motionOnly && message.Span.SequenceEqual("""{"v":1,"type":"ping"}"""u8))
                 return InputResult.Pong;
             if (!InputCommand.TryParse(message, out var command)) return InputResult.Invalid;
             if (motionOnly && command.Kind is not (InputKind.Move or InputKind.LaserPosition))
                 return InputResult.Invalid;
+            if (command.Kind == InputKind.Move && command.Sequence >= 0)
+            {
+                if (command.Sequence <= lastMoveSequence) return InputResult.Ignored;
+                lastMoveSequence = command.Sequence;
+            }
             if (command.Kind == InputKind.LaserPosition)
                 return apply(command) ? InputResult.Accepted : InputResult.Ignored;
-            if (command.Kind is not InputKind.Move and not InputKind.Scroll && ++discrete > 30)
+            if (command.Kind is not InputKind.Move and not InputKind.Scroll && ++discrete > MaxDiscretePerSecond)
                 return InputResult.RateLimited;
 
             if (command.Kind == InputKind.Presentation)

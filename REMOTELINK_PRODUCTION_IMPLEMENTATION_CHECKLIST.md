@@ -202,7 +202,7 @@ Executed on 2026-11-22 after the changes:
 | Check | Result |
 |---|---|
 | `flutter analyze` | **PASS** — no issues |
-| `flutter test` | **PASS** — 29 tests (was 21) |
+| `flutter test` | **PASS** - 32 tests (was 21) |
 | Windows companion Release build | **PASS** — 0 warnings/errors |
 | Windows tray Release build | **PASS** — 0 warnings/errors |
 | Signaling Release build | **PASS** — 0 warnings/errors |
@@ -210,8 +210,9 @@ Executed on 2026-11-22 after the changes:
 | `DeviceStoreChecks` | **PASS** |
 | `RemoteRegistryChecks` | **PASS** — includes new tombstone/revocation tests |
 | `PresentationChecks` build | **PASS** (not run; opens PowerPoint) |
-| `WebRtcSignalingChecks` | **PASS** — includes active-room phone revocation and durable operator PC revocation |
-| `WebRtcMediaChecks` | **PASS** — VP8, 26 packets, 13 frames |
+| `WebRtcSignalingChecks` | **PASS** — includes active-room phone revocation, origin rejection, and durable operator PC revocation |
+| `WebRtcMediaChecks` | **PASS** — VP8, 26 packets, 18 frames, control after stop, ICE restart |
+| `WebRtcDataChannelChecks` | **PASS** — Android zero-retransmit and browser lifetime motion forms |
 | `PairingCheck --presentation` | **PASS** |
 | `flutter build apk --release --target-platform android-arm64` | **PASS** — 67.6 MB, debug-signed test artifact |
 | `flutter build appbundle --release` | **PASS** — 76.3 MB, debug-signed test artifact |

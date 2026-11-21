@@ -5,6 +5,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import http from "node:http";
 
 const root = await mkdtemp(join(tmpdir(), "remotelink-signaling-"));
 const provisionKey = randomBytes(32).toString("hex");
@@ -100,6 +101,22 @@ try {
   });
   const path = "/v1/rooms/" + room.id;
   const joined = await call(path + "/join", { token: room.invitation });
+  const originTicket = (await call(path + "/signal-ticket", { token: room.hostToken })).ticket;
+  const rejectedOrigin = await new Promise((resolve, reject) => {
+    const request = http.request({
+      host: "127.0.0.1", port: 5098, path: path + "/signal",
+      headers: {
+        Connection: "Upgrade", Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+        "Sec-WebSocket-Protocol": "remotelink.signal.v1, ticket." + originTicket,
+        Origin: "https://evil.example"
+      }
+    }, response => { resolve(response.statusCode); response.resume(); });
+    request.on("error", reject);
+    request.end();
+  });
+  assert.equal(rejectedOrigin, 403);
   const host = await connect(path, room.hostToken);
   const mobile = await connect(path, joined.phoneToken);
   const offer = once(host, "message", { signal: AbortSignal.timeout(5000) });

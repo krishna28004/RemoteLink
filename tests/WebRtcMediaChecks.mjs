@@ -92,8 +92,23 @@ try {
       await slot.sender.replaceTrack(second);
       await awaitCondition(()=>frames>=firstFrames+8,"video did not resume");
       assert(trackEvents===1,"media restart created another receiver track");
+      const beforeRestart=frames;
+      phone.restartIce();
+      const restartOffer=await phone.createOffer({iceRestart:true});
+      await phone.setLocalDescription(restartOffer);
+      await new Promise(resolve=>setTimeout(resolve,200));
+      await gather(phone);
+      await host.setRemoteDescription(restartOffer);
+      await host.setLocalDescription(await host.createAnswer());
+      await new Promise(resolve=>setTimeout(resolve,200));
+      await gather(host);
+      await phone.setRemoteDescription(host.localDescription);
+      await awaitCondition(()=>phone.connectionState==="connected","ICE restart did not reconnect");
+      await awaitCondition(()=>frames>=beforeRestart+5,"video did not survive ICE restart");
+      control.send("control-after-ice-restart");
+      await awaitCondition(()=>lastMessage==="control-after-ice-restart","control lost after ICE restart");
       second.stop();
-      return {codec, firstFrames, totalFrames:frames, packetsReceived:inbound.packetsReceived, framesDecoded:inbound.framesDecoded, peer:phone.connectionState, control:control.readyState};
+      return {codec, firstFrames, totalFrames:frames, packetsReceived:inbound.packetsReceived, framesDecoded:inbound.framesDecoded, peer:phone.connectionState, control:control.readyState, iceRestart:true};
     } finally { clearInterval(painter); phone.close(); host.close(); }
   };
   const result = await new Promise((resolve,reject)=>{

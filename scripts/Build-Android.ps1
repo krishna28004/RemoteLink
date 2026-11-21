@@ -1,7 +1,8 @@
 param(
     [string]$FlutterPath = 'flutter.bat',
     [string]$AndroidSdk = $env:ANDROID_HOME,
-    [switch]$Bundle
+    [switch]$Bundle,
+    [switch]$ForceTurn
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,7 @@ $app = Join-Path $repository 'android-app'
 $setup = Join-Path $repository 'setup'
 $registrant = Join-Path $app 'android\app\src\main\java\io\flutter\plugins\GeneratedPluginRegistrant.java'
 $keystore = Join-Path $app 'android\key.properties'
+$dartDefines = if ($ForceTurn) { @('--dart-define=REMOTELINK_FORCE_TURN=true') } else { @() }
 
 if (!$AndroidSdk) { throw 'Set ANDROID_HOME to the Android SDK path.' }
 $analyzer = Join-Path $AndroidSdk 'cmdline-tools\latest\bin\apkanalyzer.bat'
@@ -28,7 +30,7 @@ try {
     }
 
     if ($Bundle) {
-        & $FlutterPath build appbundle --release --no-pub
+        & $FlutterPath build appbundle --release --no-pub @dartDefines
         if ($LASTEXITCODE -ne 0) { throw 'Android App Bundle build failed.' }
         $aab = Join-Path $app 'build\app\outputs\bundle\release\app-release.aab'
         if (!(Test-Path -LiteralPath $aab)) { throw 'Android App Bundle is missing.' }
@@ -38,7 +40,7 @@ try {
         return
     }
 
-    & $FlutterPath build apk --release --split-per-abi --target-platform android-arm64 --no-pub
+    & $FlutterPath build apk --release --split-per-abi --target-platform android-arm64 --no-pub @dartDefines
     if ($LASTEXITCODE -ne 0) { throw 'Android build failed.' }
 
     $apk = Join-Path $app 'build\app\outputs\flutter-apk\app-arm64-v8a-release.apk'

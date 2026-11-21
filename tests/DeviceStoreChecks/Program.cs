@@ -107,6 +107,34 @@ try
         laser.Receive(off) != InputResult.Accepted)
         throw new InvalidOperationException("Laser control did not enforce reliable toggling and bounded aiming.");
 
+    var moves = new List<(int X, int Y)>();
+    var motion = new ControlInputSession(command =>
+    {
+        if (command.Kind == InputKind.Move) moves.Add((command.X, command.Y));
+        return true;
+    });
+    byte[] move2 = """{"v":1,"type":"move","dx":2,"dy":0,"seq":2}"""u8.ToArray();
+    byte[] move1 = """{"v":1,"type":"move","dx":1,"dy":0,"seq":1}"""u8.ToArray();
+    byte[] move3 = """{"v":1,"type":"move","dx":3,"dy":0,"seq":3}"""u8.ToArray();
+    if (motion.Receive(move2, motionOnly: true) != InputResult.Accepted ||
+        motion.Receive(move1, motionOnly: true) != InputResult.Ignored ||
+        motion.Receive(move3, motionOnly: true) != InputResult.Accepted ||
+        motion.Receive("""{"v":1,"type":"move","dx":1,"dy":0,"x":1}"""u8.ToArray(), motionOnly: true) != InputResult.Invalid ||
+        !moves.SequenceEqual([(2, 0), (3, 0)]))
+        throw new InvalidOperationException("Motion sequencing did not reject a stale pointer packet.");
+    Console.WriteLine("PASS: stale pointer packets are dropped without closing control.");
+
+    var burst = new ControlInputSession(_ => true);
+    byte[] burstMove = """{"v":1,"type":"move","dx":1,"dy":0}"""u8.ToArray();
+    for (var i = 0; i < 240; i++)
+    {
+        if (burst.Receive(burstMove, motionOnly: true) != InputResult.Accepted)
+            throw new InvalidOperationException("Motion burst was rejected too early.");
+    }
+    if (burst.Receive(burstMove, motionOnly: true) != InputResult.Ignored)
+        throw new InvalidOperationException("Excess optional motion should be dropped, not terminate the session.");
+    Console.WriteLine("PASS: excess optional motion is dropped without terminating control.");
+
     Console.WriteLine("PASS: presentation mapping, foreground policy, ordered-only toggles, bounded laser positions and duplicate prevention.");
 
     if (OperatingSystem.IsWindows())

@@ -2,6 +2,17 @@ const INPUT_CHANNEL = "remotelink.v1";
 const MOTION_CHANNEL = "remotelink.motion.v1";
 const MAX_BUFFERED_MOTION_BYTES = 1024;
 
+// The Android flutter_webrtc plugin does not map maxPacketLifeTime on all
+// versions. Accept either a zero-retransmit unordered channel or a short
+// packet-lifetime unordered channel for pointer movement.
+export function isMotionChannel(channel) {
+  if (!channel || channel.ordered) return false;
+  if (channel.maxRetransmits === 0 && channel.maxPacketLifeTime === null) return true;
+  return Number.isInteger(channel.maxPacketLifeTime) &&
+    channel.maxPacketLifeTime > 0 && channel.maxPacketLifeTime <= 100 &&
+    channel.maxRetransmits === null;
+}
+
 export async function openControlPeer({
   origin, roomId, token, role, signal, relayOnly = false, onChannel, onMotionChannel,
   onState = () => {}, onStage = () => {}, onFailure = () => {},
@@ -50,6 +61,7 @@ export async function openControlPeer({
   };
   const sendDescription = async description => {
     updatingLocalDescription = true;
+    candidatesSent = 0;
     await peer.setLocalDescription(description);
     send({ type: "description", description: peer.localDescription.toJSON() });
     descriptionSent = true;
@@ -106,8 +118,7 @@ export async function openControlPeer({
   });
   const attach = channel => {
     if (channel.label === MOTION_CHANNEL) {
-      if (motionChannel || !onMotionChannel || channel.ordered ||
-          channel.maxPacketLifeTime !== 100 || channel.maxRetransmits !== null) {
+      if (motionChannel || !onMotionChannel || !isMotionChannel(channel)) {
         channel.close();
         return;
       }

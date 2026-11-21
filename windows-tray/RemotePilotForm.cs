@@ -17,6 +17,7 @@ namespace RemoteLink.Tray;
 // Developer entry point. The normal LAN tray opens separately.
 internal sealed class RemotePilotForm : Form
 {
+    private readonly string sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
     private readonly string? requestedConnectionId;
     private readonly string? requestedPhoneId;
     private const string BridgeUrl = "https://remotelink-pc.invalid/receiver.html";
@@ -324,6 +325,7 @@ internal sealed class RemotePilotForm : Form
         var line = JsonSerializer.Serialize(new
         {
             timestamp = DateTimeOffset.UtcNow,
+            sessionId,
             processId = Environment.ProcessId,
             stage,
             outcome,

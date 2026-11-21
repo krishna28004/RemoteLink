@@ -97,6 +97,9 @@ jobs:
       - name: Browser media transport regression
         shell: pwsh
         run: node tests/WebRtcMediaChecks.mjs
+      - name: DataChannel compatibility regression
+        shell: pwsh
+        run: node tests/WebRtcDataChannelChecks.mjs
       - name: Pairing and presentation end-to-end checks
         shell: pwsh
         run: |
