@@ -4,6 +4,7 @@ import { isMotionChannel } from "../remote-signaling/webrtc.mjs";
 const cases = [
   [{ ordered: false, maxRetransmits: 0, maxPacketLifeTime: null }, true, "Android zero-retransmit unordered"],
   [{ ordered: false, maxRetransmits: null, maxPacketLifeTime: 100 }, true, "browser 100 ms lifetime unordered"],
+  [{ ordered: false, maxRetransmits: null, maxPacketLifeTime: null }, true, "plugin fallback unordered"],
   [{ ordered: true, maxRetransmits: 0, maxPacketLifeTime: null }, false, "ordered channel rejected"],
   [{ ordered: false, maxRetransmits: 3, maxPacketLifeTime: null }, false, "retransmitting channel rejected"],
   [{ ordered: false, maxRetransmits: null, maxPacketLifeTime: 500 }, false, "long-lived channel rejected"],

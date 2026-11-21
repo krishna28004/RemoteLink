@@ -83,7 +83,7 @@ Status labels:
 ## 7. DataChannels
 
 - `[x]` `remotelink.v1`: ordered, reliable, versioned, size-validated, authorized.
-- `[x]` `remotelink.motion.v1`: unordered, zero-retransmit on Android; host also accepts the browser's 100 ms lifetime form.
+- `[x]` `remotelink.motion.v1`: unordered, zero-retransmit on Android; host also accepts the browser's 100 ms lifetime form and the plugin's unordered fallback form.
 - `[x]` Reliable channel is independent of motion-channel availability.
 - `[x]` Motion closes do not terminate the reliable control channel.
 - `[x]` Android adds a monotonic `seq`; Windows drops stale/duplicate motion without closing control.

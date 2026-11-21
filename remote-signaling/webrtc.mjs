@@ -8,6 +8,7 @@ const MAX_BUFFERED_MOTION_BYTES = 1024;
 export function isMotionChannel(channel) {
   if (!channel || channel.ordered) return false;
   if (channel.maxRetransmits === 0 && channel.maxPacketLifeTime === null) return true;
+  if (channel.maxRetransmits === null && channel.maxPacketLifeTime === null) return true;
   return Number.isInteger(channel.maxPacketLifeTime) &&
     channel.maxPacketLifeTime > 0 && channel.maxPacketLifeTime <= 100 &&
     channel.maxRetransmits === null;
