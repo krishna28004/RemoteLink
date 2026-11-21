@@ -53,7 +53,8 @@ internal static class Program
             Application.Run(new RemotePilotForm());
             return;
         }
-        Application.Run(new TrayContext(args is ["--pair"]));
+        if (!args.Contains("--lan", StringComparer.Ordinal)) ActiveTunnel.Restore();
+        Application.Run(new TrayContext(args.Contains("--pair", StringComparer.Ordinal)));
     }
 }
 
@@ -230,9 +231,7 @@ internal sealed class TrayContext : ApplicationContext
             else address = "127.0.0.1";
         }
         activeAddress = address;
-        string launcher = Environment.GetEnvironmentVariable("REMOTELINK_DOTNET")
-            ?? (string.Equals(Path.GetFileName(Environment.ProcessPath), "dotnet.exe", StringComparison.OrdinalIgnoreCase)
-                ? Environment.ProcessPath! : "dotnet");
+        string launcher = CompanionLauncher();
         var start = new ProcessStartInfo(launcher)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -270,6 +269,18 @@ internal sealed class TrayContext : ApplicationContext
             host = null;
             FailStartup("Start failed", error.Message);
         }
+    }
+
+    private static string CompanionLauncher()
+    {
+        if (Environment.GetEnvironmentVariable("REMOTELINK_DOTNET") is { Length: > 0 } configured)
+            return configured;
+        if (string.Equals(Path.GetFileName(Environment.ProcessPath), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+            return Environment.ProcessPath!;
+        // A tray started by Explorer may inherit a PATH from before .NET was installed.
+        string runtimeRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        string dotnet = Path.Combine(runtimeRoot, "dotnet.exe");
+        return File.Exists(dotnet) ? dotnet : "dotnet";
     }
 
     private void Drain()

@@ -169,12 +169,12 @@ try {
             throw 'The local signaling service exited before becoming ready. Check the .NET 10 installation and port 5090.'
         }
         try {
-            $health = Invoke-RestMethod -Uri 'http://127.0.0.1:5090/health' -TimeoutSec 1
+            $health = Invoke-RestMethod -Uri "$signalOrigin/health" -TimeoutSec 3
             if ($health.status -eq 'ready') { $ready = $true; break }
         } catch { }
         Start-Sleep -Milliseconds 400
     }
-    if (!$ready) { throw 'The signaling service did not become ready on port 5090.' }
+    if (!$ready) { throw 'The public signaling service did not become reachable.' }
 
     $env:REMOTELINK_PILOT_ORIGIN = $signalOrigin
     Write-Host ''
@@ -187,7 +187,7 @@ try {
     }
     Write-Host 'The second tunnel address and this PC must remain online. A restarted tunnel needs a fresh pairing QR.'
     Write-Host 'Starting the existing temporary controller tunnel now…'
-    & $startControllerTunnel -TrayExecutable (Join-Path $trayPackage 'RemoteLink.Tray.exe') -CloudflaredPath $cloudflaredPath
+    & $startControllerTunnel -TrayExecutable (Join-Path $trayPackage 'RemoteLink.Tray.exe') -CloudflaredPath $cloudflaredPath -SignalingTunnel $signalTunnel
 }
 finally {
     if ($signalJob) {

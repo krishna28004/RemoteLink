@@ -14,6 +14,8 @@ Open a PowerPoint deck on the PC and keep it in front. In the connected phone ap
 
 Temporary mobile-data and Desktop View pilot
 
-Start RemoteLink.cmd is the optional developer pilot. Exit the standalone tray first. The pilot needs Cloudflare Tunnel, .NET 10 SDK, and its running command window. Its addresses can change after shutdown. Use its current pairing QR if the saved addresses no longer work.
+Start RemoteLink.cmd starts the optional developer pilot. Pair using its tray QR to use mobile data. The launcher needs Cloudflare Tunnel, the .NET 10 SDK, and an open command window. It checks both public endpoints before reporting that the pilot is ready.
+
+If you exit just the tray, reopen the same Windows tray executable while the pilot command window is still open. RemoteLink resumes its current public address, so the saved phone connection can reconnect. If the pilot itself stops or Windows reboots, start the pilot again and scan its new QR if its addresses changed.
 
 For video, tap Connect for screen view if shown, then Request live screen. On Windows, click Share this PC screen and choose a display or window. Sharing is live once the phone displays the first frame. Keep Windows awake and signed in.

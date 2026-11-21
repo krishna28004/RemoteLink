@@ -1,6 +1,7 @@
 param(
     [string]$TrayExecutable = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts\tray-cloudflare\RemoteLink.Tray.exe'),
-    [string]$CloudflaredPath
+    [string]$CloudflaredPath,
+    [System.Diagnostics.Process]$SignalingTunnel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,7 +92,40 @@ try {
     $env:RemoteLink__Port = '5080'
     $env:RemoteLink__CloudflareHost = $publicHost
     Remove-Item Env:\RemoteLink__TailscaleHost -ErrorAction SilentlyContinue
-    $tray = Start-Process -FilePath $TrayExecutable -PassThru
+    $tray = Start-Process -FilePath $TrayExecutable -WindowStyle Hidden -PassThru
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    $ready = $false
+    while ([DateTimeOffset]::UtcNow -lt $deadline -and !$tray.HasExited -and !$tunnel.HasExited) {
+        try {
+            $health = Invoke-RestMethod -Uri "https://$publicHost/health" -TimeoutSec 3
+            if ($health.status -eq 'ready' -and $health.protocol -eq 1) { $ready = $true; break }
+        } catch { }
+        Start-Sleep -Milliseconds 500
+    }
+    if (!$ready) { throw 'The public controller did not become reachable. Open RemoteLink Connection Details to check whether its companion started.' }
+
+    $profilePath = Join-Path $env:LOCALAPPDATA 'RemoteLink\active-quick-tunnel.json'
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $profilePath)) | Out-Null
+    $profileTemp = $profilePath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        @{
+            ControllerHost = $publicHost
+            ControllerPid = $tunnel.Id
+            ControllerStarted = $tunnel.StartTime.ToUniversalTime().Ticks
+            SignalingOrigin = if ($SignalingTunnel) { $env:REMOTELINK_PILOT_ORIGIN } else { $null }
+            SignalingPid = if ($SignalingTunnel) { $SignalingTunnel.Id } else { $null }
+            SignalingStarted = if ($SignalingTunnel) { $SignalingTunnel.StartTime.ToUniversalTime().Ticks } else { $null }
+        } | ConvertTo-Json -Compress | Set-Content -LiteralPath $profileTemp -Encoding UTF8
+        if (Test-Path -LiteralPath $profilePath) {
+            [IO.File]::Replace($profileTemp, $profilePath, [NullString]::Value)
+        } else {
+            [IO.File]::Move($profileTemp, $profilePath)
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $profileTemp -Force -ErrorAction SilentlyContinue
+    }
 
     Write-Host ''
     Write-Host 'RemoteLink temporary cross-network pilot is running.' -ForegroundColor Green
