@@ -135,7 +135,32 @@ try {
     Write-Host 'This temporary address changes when the tunnel restarts. Stop with Ctrl+C, then exit RemoteLink from its tray menu.'
     Write-Host 'No router port was opened. The Windows companion listens only on 127.0.0.1.'
     Write-Host ''
-    Wait-Process -Id $tunnel.Id
+    $failedHealthChecks = 0
+    while (!$tunnel.HasExited) {
+        Start-Sleep -Seconds 10
+        if ($tunnel.HasExited) { break }
+
+        $recentErrors = @(Get-Content -LiteralPath $stderr -Tail 80 -ErrorAction SilentlyContinue)
+        if ($recentErrors -match 'Unauthorized: Tunnel not found') {
+            throw 'Cloudflare retired this temporary tunnel. Restart RemoteLink setup, then scan the new Pair Device QR; the old address cannot resolve anymore.'
+        }
+
+        try {
+            $health = Invoke-RestMethod -Uri "https://$publicHost/health" -TimeoutSec 4
+            if ($health.status -eq 'ready' -and $health.protocol -eq 1) {
+                $failedHealthChecks = 0
+                continue
+            }
+        } catch { }
+
+        $failedHealthChecks++
+        if ($failedHealthChecks -ge 3) {
+            throw 'The temporary Cloudflare address stopped reaching RemoteLink. Restart setup to create a fresh address, then scan the new Pair Device QR. Your approved phone identity is stored on this PC.'
+        }
+    }
+    if ($tunnel.HasExited) {
+        throw 'Cloudflare Tunnel exited. Restart RemoteLink setup; it will create a fresh address and pairing QR.'
+    }
 }
 finally {
     if ($tunnel -and !$tunnel.HasExited) {
