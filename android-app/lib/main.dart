@@ -198,7 +198,22 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       await client.pair();
       var remembered = false;
       try {
-        final identity = PhoneDeviceIdentity.create();
+        // Quick Tunnel URLs change when a temporary tunnel is recreated.
+        // Match the stable, authenticated PC identity in the QR so rescanning
+        // updates this saved endpoint without registering a second phone.
+        TrustedPc? previousPc;
+        for (final saved in _trustedPcs) {
+          if (saved.matchesPairing(link)) {
+            previousPc = saved;
+            break;
+          }
+        }
+        final identity = previousPc == null
+            ? PhoneDeviceIdentity.create()
+            : PhoneDeviceIdentity(
+                privateScalarHex: previousPc.privateScalarHex,
+                publicKey: previousPc.effectivePhonePublicKey,
+              );
         final deviceId = await client.registerPhone(
           name: 'RemoteLink phone',
           publicKey: identity.publicKey,
@@ -218,7 +233,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           phonePublicKey: identity.publicKey,
         );
         pairedDevice = record;
-        final devices = [..._trustedPcs.where((d) => d.id != deviceId), record];
+        final devices = [
+          ..._trustedPcs.where(
+            (saved) => saved.id != deviceId && !saved.matchesPairing(link),
+          ),
+          record,
+        ];
         await _trustedPcStore.save(devices);
         await _trustedPcStore.select(deviceId);
         if (mounted) {
@@ -250,7 +270,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       if (mounted && generation == _connectionGeneration) {
         setState(() {
           _client = null;
-          _status = error.toString().contains('CERTIFICATE_VERIFY_FAILED')
+          _status = isExpiredQuickTunnelLookup(error, link.origin)
+              ? quickTunnelRecoveryMessage()
+              : error.toString().contains('CERTIFICATE_VERIFY_FAILED')
               ? (link.trustedCertificatePem != null
                     ? 'The PC certificate did not match this QR. Restart the latest RemoteLink tray on Windows and scan a fresh pairing QR.'
                     : 'Secure certificate validation failed. Check the PC address and scan a fresh pairing QR.')
@@ -378,19 +400,22 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       }
       await (_client ?? client).close();
       final errorText = error.toString();
+      final expiredQuickTunnel = isExpiredQuickTunnelLookup(error, origin);
       final unauthorized =
           error is HttpException && error.message.contains('401');
       if (mounted) {
         setState(() {
           _client = null;
-          _status = unauthorized
+          _status = expiredQuickTunnel
+              ? quickTunnelRecoveryMessage()
+              : unauthorized
               ? 'Approval was rejected. Check this phone in Approved Devices on Windows.'
               : errorText.contains('423')
               ? '${device.name} is paused. Resume RemoteLink on Windows and try again.'
               : 'Could not connect to ${device.name}: $error';
         });
       }
-      if (!unauthorized && !errorText.contains('423')) {
+      if (!expiredQuickTunnel && !unauthorized && !errorText.contains('423')) {
         _scheduleReconnect(device);
       }
     } finally {

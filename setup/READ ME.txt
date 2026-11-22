@@ -12,4 +12,6 @@ Mobile-data pilot
 
 The tunnel address is temporary. If the launcher stops or Windows restarts, start it again. Scan a new QR if the address changed. This pilot does not provide a stable hosted service or TURN relay.
 
+If Android reports that the PC link has expired or its host cannot be found, the temporary Cloudflare address is no longer live. Start RemoteLink again, choose Pair Device in the tray, and scan the new QR. The Android app keeps the existing phone identity for the same PC; approve the request on Windows if prompted. Do not clear app data or forget the PC.
+
 Same-Wi-Fi pairing and Presentation Mode are also described in docs/FIRST_TIME_SETUP.md. Desktop video is experimental and should not be treated as a working release feature.

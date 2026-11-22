@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'device_identity.dart';
+import 'pairing_link.dart';
 
 class TrustedPc {
   const TrustedPc({
@@ -26,6 +27,17 @@ class TrustedPc {
   final String? remotePcId;
   final String? remotePcKey;
   final String? phonePublicKey;
+
+  bool matchesPairing(PairingLink link) {
+    final scannedPcId = link.remotePcId;
+    final scannedPcKey = link.remotePcKey;
+    if (scannedPcId != null && scannedPcKey != null) {
+      return remotePcId == scannedPcId && remotePcKey == scannedPcKey;
+    }
+    return scannedPcId == null &&
+        remotePcId == null &&
+        origin == link.origin.toString();
+  }
 
   /// Older records may not have persisted [phonePublicKey]. Recover it from
   /// the saved private scalar so the phone can still authenticate remotely.

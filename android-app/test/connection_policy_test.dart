@@ -95,6 +95,31 @@ void main() {
     expect(reconnectDelay(5, .5), isNull);
   });
 
+  test('classifies retired Quick Tunnel DNS failures without retrying other errors', () {
+    final controller = Uri.parse('https://old-link.trycloudflare.com/');
+    expect(
+      isExpiredQuickTunnelLookup(
+        const SocketException("Failed host lookup: 'old-link.trycloudflare.com'"),
+        controller,
+      ),
+      isTrue,
+    );
+    expect(
+      isExpiredQuickTunnelLookup(
+        const SocketException('Connection timed out'),
+        controller,
+      ),
+      isFalse,
+    );
+    expect(
+      isExpiredQuickTunnelLookup(
+        const SocketException("Failed host lookup: 'pc.example.com'"),
+        Uri.parse('https://pc.example.com/'),
+      ),
+      isFalse,
+    );
+  });
+
   test('local rejection or pause stops fallback', () {
     final rejected = HttpException('/api/v1/device/session returned 401.');
     expect(stopConnectionFallback(ConnectionRoute.local, rejected), isTrue);

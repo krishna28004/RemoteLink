@@ -54,6 +54,24 @@ int? connectionHttpStatus(Object error) {
   return match == null ? null : int.parse(match.group(1)!);
 }
 
+/// Quick Tunnel hostnames are temporary. When Cloudflare retires a tunnel,
+/// its hostname can stop resolving while cloudflared is still running.
+bool isExpiredQuickTunnelLookup(Object error, Uri controller) {
+  if (!controller.host.toLowerCase().endsWith('.trycloudflare.com')) {
+    return false;
+  }
+  final message = error.toString().toLowerCase();
+  return message.contains('failed host lookup') ||
+      message.contains('failed to lookup host') ||
+      message.contains('name or service not known') ||
+      message.contains('no address associated with hostname');
+}
+
+String quickTunnelRecoveryMessage() =>
+    'This temporary PC link has expired. On Windows, open “Start RemoteLink”, '
+    'choose Pair Device, then scan its new QR. Your phone identity is kept; '
+    'Windows may ask you to approve the reconnection.';
+
 // The local companion owns approval. A verified rejection there should stop
 // ordinary route switching. Remote registry rejection can also mean the
 // companion has not synced yet. The local route still authenticates separately.
