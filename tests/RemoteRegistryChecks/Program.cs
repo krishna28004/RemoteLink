@@ -137,6 +137,71 @@ try
     registry = new DeviceRegistry(file, clock);
     Check(registry.BeginPc(revokedPcId, revokedPcKey).Status == RegistryStatus.Unauthorized,
         "PC revocation persists across restart");
+
+    var transientStore = new MemoryRegistryPersistence();
+    var rollbackRegistry = new DeviceRegistry(transientStore, clock);
+    using var rollbackPc = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    string rollbackPcId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    string rollbackPcKey = Convert.ToBase64String(rollbackPc.ExportSubjectPublicKeyInfo());
+    var rollbackChallenge = rollbackRegistry.BeginPc(rollbackPcId, rollbackPcKey);
+    Check(rollbackRegistry.CompletePc(rollbackPcId, rollbackChallenge.Nonce!,
+        Sign(rollbackPc, rollbackChallenge.Transcript!), out var rollbackCredential).Status == RegistryStatus.Ok,
+        "pluggable persistent store accepts a valid PC identity");
+    transientStore.FailWrites = true;
+    bool writeFailed = false;
+    try { rollbackRegistry.AuthorizePhone(rollbackCredential!, secondPhoneId, secondPhoneKey); }
+    catch (IOException) { writeFailed = true; }
+    Check(writeFailed && !rollbackRegistry.IsPersistenceHealthy &&
+        rollbackRegistry.BeginPhone(rollbackPcId, secondPhoneId, secondPhoneKey).Status == RegistryStatus.Unauthorized,
+        "failed durable write rolls back in-memory authorization");
+    transientStore.FailWrites = false;
+    Check(rollbackRegistry.IsPersistenceHealthy, "registry health recovers after persistence returns");
+    var recoveredRegistry = new DeviceRegistry(transientStore, clock);
+    var recoveredPc = recoveredRegistry.BeginPc(rollbackPcId, rollbackPcKey);
+    string? recoveredCredential = null;
+    var recoveredLogin = recoveredPc.Status == RegistryStatus.Ok
+        ? recoveredRegistry.CompletePc(rollbackPcId, recoveredPc.Nonce!, Sign(rollbackPc, recoveredPc.Transcript!),
+            out recoveredCredential)
+        : RegistryResult.Unauthorized;
+    Check(recoveredLogin.Status == RegistryStatus.Ok,
+        "pluggable store reloads trusted identity after registry recreation");
+    Check(recoveredRegistry.AuthorizePhone(recoveredCredential!, secondPhoneId, secondPhoneKey).Status == RegistryStatus.Ok,
+        "durable store accepts an authorized phone after recovery");
+    Check(recoveredRegistry.RevokePhone(recoveredCredential!, secondPhoneId).Status == RegistryStatus.Ok,
+        "durable store accepts a phone revocation");
+    var revocationRecovered = new DeviceRegistry(transientStore, clock);
+    var revocationPc = revocationRecovered.BeginPc(rollbackPcId, rollbackPcKey);
+    Check(revocationPc.Status == RegistryStatus.Ok &&
+        revocationRecovered.CompletePc(rollbackPcId, revocationPc.Nonce!, Sign(rollbackPc, revocationPc.Transcript!),
+            out var revocationCredential).Status == RegistryStatus.Ok &&
+        revocationRecovered.AuthorizePhone(revocationCredential!, secondPhoneId, secondPhoneKey).Status == RegistryStatus.Conflict,
+        "revocation tombstone survives recreation through durable-store abstraction");
+
+    var concurrentStore = new MemoryRegistryPersistence();
+    var concurrentRegistry = new DeviceRegistry(concurrentStore, clock);
+    using var concurrentPc = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    string concurrentPcId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    string concurrentPcKey = Convert.ToBase64String(concurrentPc.ExportSubjectPublicKeyInfo());
+    var concurrentChallenge = concurrentRegistry.BeginPc(concurrentPcId, concurrentPcKey);
+    Check(concurrentRegistry.CompletePc(concurrentPcId, concurrentChallenge.Nonce!,
+        Sign(concurrentPc, concurrentChallenge.Transcript!), out var concurrentCredential).Status == RegistryStatus.Ok,
+        "concurrent-write test PC authenticates");
+    var concurrentPhones = Enumerable.Range(0, 24).Select(_ =>
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return (Id: Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
+            PublicKey: Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
+    }).ToArray();
+    int acceptedWrites = 0;
+    Parallel.ForEach(concurrentPhones, item =>
+    {
+        if (concurrentRegistry.AuthorizePhone(concurrentCredential!, item.Id, item.PublicKey).Status == RegistryStatus.Ok)
+            Interlocked.Increment(ref acceptedWrites);
+    });
+    Check(acceptedWrites == concurrentPhones.Length, "concurrent phone registry writes are serialized successfully");
+    var concurrentlyRecovered = new DeviceRegistry(concurrentStore, clock);
+    Check(concurrentPhones.All(item => concurrentlyRecovered.BeginPhone(concurrentPcId, item.Id, item.PublicKey).Status == RegistryStatus.Ok),
+        "concurrent registry writes persist without losing approved devices");
     Console.WriteLine("RemoteRegistryChecks passed.");
 }
 finally { Directory.Delete(root, true); }
@@ -155,4 +220,17 @@ sealed class TestClock(DateTimeOffset utcNow) : TimeProvider
     private DateTimeOffset current = utcNow;
     public override DateTimeOffset GetUtcNow() => current;
     public void Advance(TimeSpan amount) => current += amount;
+}
+
+sealed class MemoryRegistryPersistence : IDeviceRegistryPersistence
+{
+    private string document = "{}";
+    public bool FailWrites { get; set; }
+    public string Load() => document;
+    public void Save(string value)
+    {
+        if (FailWrites) throw new IOException("Injected persistence failure.");
+        document = value;
+    }
+    public bool CheckAvailability() => !FailWrites;
 }

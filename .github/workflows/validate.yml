@@ -94,6 +94,9 @@ jobs:
       - name: Authenticated WebRTC signaling regression
         shell: pwsh
         run: node tests/WebRtcSignalingChecks.mjs
+      - name: Render port and production storage guards
+        shell: pwsh
+        run: node tests/RenderDeploymentChecks.mjs
       - name: Browser media transport regression
         shell: pwsh
         run: node tests/WebRtcMediaChecks.mjs

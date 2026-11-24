@@ -13,10 +13,19 @@ if (turnSecret is not null && provision == turnSecret)
     throw new InvalidOperationException("Use different provisioning and TURN secrets.");
 if (turnHost is not null && Uri.CheckHostName(turnHost) != UriHostNameType.Dns)
     throw new InvalidOperationException("Configure RemoteLink__TurnHost as a DNS host name.");
+bool renderContainer = string.Equals(Environment.GetEnvironmentVariable("RENDER"), "true", StringComparison.OrdinalIgnoreCase);
+string? renderPort = Environment.GetEnvironmentVariable("PORT");
+int listenPort = config.GetValue("SignalingPort", 5090);
+if (renderContainer && (!int.TryParse(renderPort, out listenPort) || listenPort is < 1 or > 65535))
+    throw new InvalidOperationException("Render must provide a valid TCP PORT.");
+string? registryConnectionString = config["RegistryConnectionString"];
+if (renderContainer && builder.Environment.IsProduction() && string.IsNullOrWhiteSpace(registryConnectionString))
+    throw new InvalidOperationException("Hosted container startup requires RemoteLink__RegistryConnectionString; local JSON storage is not durable in ephemeral containers.");
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Limits.MaxRequestBodySize = 64 * 1024;
-    options.ListenLocalhost(config.GetValue("SignalingPort", 5090));
+    if (renderContainer) options.Listen(IPAddress.Any, listenPort);
+    else options.ListenLocalhost(listenPort);
 });
 builder.Services.AddRateLimiter(options =>
 {
@@ -35,12 +44,17 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 var rooms = new RoomTable();
 var connections = new ConnectionMailbox();
-var deviceRegistry = new DeviceRegistry(config["RegistryPath"] ?? Path.Combine(
-    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "signaling-devices.json"));
+using var registryPersistence = string.IsNullOrWhiteSpace(registryConnectionString)
+    ? null
+    : new PostgresDeviceRegistryPersistence(registryConnectionString, config["RegistryPath"]);
+var deviceRegistry = registryPersistence is null
+    ? new DeviceRegistry(config["RegistryPath"] ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteLink", "signaling-devices.json"))
+    : new DeviceRegistry(registryPersistence);
 const string desktopOrigin = "https://remotelink-pc.invalid";
 bool desktopPilot = config.GetValue("EnableDesktopPilot", false);
 bool requireSignalOrigin = config.GetValue("RequireSignalOrigin", false);
-string browserOrigin = config["BrowserOrigin"] ?? $"http://127.0.0.1:{config.GetValue("SignalingPort", 5090)}";
+string browserOrigin = config["BrowserOrigin"] ?? $"http://127.0.0.1:{listenPort}";
 if (!Uri.TryCreate(browserOrigin, UriKind.Absolute, out var browserUri) ||
     browserOrigin != browserUri.GetLeftPart(UriPartial.Authority) ||
     (browserUri.Scheme != "https" && !(browserUri.Scheme == "http" && browserUri.IsLoopback)))
@@ -80,7 +94,10 @@ app.UseRateLimiter();
 app.UseWebSockets();
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/health", () => Results.Ok(new { status = "ready", turnConfigured = turnHost is not null }));
+app.MapGet("/health", () => deviceRegistry.IsPersistenceHealthy
+    ? Results.Ok(new { status = "ready", registry = "ready", turnConfigured = turnHost is not null })
+    : Results.Json(new { status = "unavailable", registry = "unavailable", turnConfigured = turnHost is not null },
+        statusCode: StatusCodes.Status503ServiceUnavailable));
 // Record only rejected endpoint categories; never headers, bodies, IDs or secrets.
 app.Use(async (context, next) =>
 {

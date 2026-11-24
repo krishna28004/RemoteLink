@@ -5,14 +5,27 @@ using System.Text.Json;
 // Stores only public device material. Private keys remain on the companion or in
 // the phone's non-exportable browser key store. Bearer sessions are short lived
 // and intentionally held in memory only.
-internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = null)
+internal sealed class DeviceRegistry
 {
-    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+    private readonly TimeProvider clock;
+    private readonly IDeviceRegistryPersistence persistence;
     private readonly object gate = new();
-    private readonly Dictionary<string, PcRecord> pcs = Load(path);
+    private Dictionary<string, PcRecord> pcs;
     private readonly Dictionary<string, Pending> challenges = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Session> sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> presence = new(StringComparer.Ordinal);
+
+    public DeviceRegistry(string path, TimeProvider? timeProvider = null)
+        : this(new JsonFileDeviceRegistryPersistence(path), timeProvider) { }
+
+    public DeviceRegistry(IDeviceRegistryPersistence persistence, TimeProvider? timeProvider = null)
+    {
+        this.persistence = persistence;
+        clock = timeProvider ?? TimeProvider.System;
+        pcs = Deserialize(persistence.Load());
+    }
+
+    public bool IsPersistenceHealthy => persistence.CheckAvailability();
 
     public RegistryResult BeginPc(string pcId, string publicKey)
     {
@@ -41,8 +54,7 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
                 return RegistryResult.Conflict;
             if (pcs.TryGetValue(pcId, out existing) && existing.RevokedAt is not null)
                 return RegistryResult.Unauthorized;
-            pcs.TryAdd(pcId, new PcRecord(publicKey!, []));
-            Save(path, pcs);
+            if (!pcs.ContainsKey(pcId)) Commit(() => pcs.Add(pcId, new PcRecord(publicKey!, [])));
             credential = Issue("pc", pcId, null);
             presence[pcId] = clock.GetUtcNow();
             return RegistryResult.Ok;
@@ -86,8 +98,7 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
             if (pc.RevokedPhones.ContainsKey(phoneId)) return RegistryResult.Conflict;
             if (pc.Phones.TryGetValue(phoneId, out var old) && old != publicKey) return RegistryResult.Conflict;
             if (!pc.Phones.ContainsKey(phoneId) && pc.Phones.Count >= 32) return RegistryResult.Invalid;
-            pc.Phones[phoneId] = publicKey;
-            Save(path, pcs);
+            Commit(() => pc.Phones[phoneId] = publicKey);
             return RegistryResult.Ok;
         }
     }
@@ -104,13 +115,16 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
             pcId = sessionPcId;
             string owner = sessionPcId!;
             var pc = pcs[owner];
-            bool existed = pc.Phones.Remove(phoneId);
+            bool existed = pc.Phones.ContainsKey(phoneId);
             bool alreadyRevoked = pc.RevokedPhones.ContainsKey(phoneId);
             if (!existed && !alreadyRevoked) return RegistryResult.NotFound;
             // Tombstones are persisted so the PC's periodic trusted-phone sync
             // cannot silently re-authorize a device the owner revoked.
-            pc.RevokedPhones[phoneId] = clock.GetUtcNow();
-            Save(path, pcs);
+            Commit(() =>
+            {
+                pc.Phones.Remove(phoneId);
+                pc.RevokedPhones[phoneId] = clock.GetUtcNow();
+            });
             foreach (string token in sessions.Where(x => x.Value.Kind == "phone" && x.Value.PcId == owner && x.Value.PhoneId == phoneId)
                 .Select(x => x.Key).ToArray()) sessions.Remove(token);
             return RegistryResult.Ok;
@@ -135,9 +149,11 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
         {
             if (!ValidId(pcId) || !pcs.TryGetValue(pcId, out var pc)) return RegistryResult.NotFound;
             if (pc.RevokedAt is not null) return RegistryResult.Ok;
-            pc.RevokedAt = clock.GetUtcNow();
-            pc.Phones.Clear();
-            Save(path, pcs);
+            Commit(() =>
+            {
+                pc.RevokedAt = clock.GetUtcNow();
+                pc.Phones.Clear();
+            });
             foreach (string token in sessions.Where(x => x.Value.PcId == pcId)
                 .Select(x => x.Key).ToArray()) sessions.Remove(token);
             presence.Remove(pcId);
@@ -289,17 +305,30 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
             presence.Remove(key);
     }
 
-    private static Dictionary<string, PcRecord> Load(string file)
+    private void Commit(Action mutation)
     {
-        try { return File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, PcRecord>>(File.ReadAllBytes(file)) ?? [] : []; }
-        catch (Exception error) when (error is IOException or JsonException) { throw new InvalidDataException("Remote device registry is corrupt; refusing to start with an empty trust database.", error); }
+        byte[] before = JsonSerializer.SerializeToUtf8Bytes(pcs);
+        mutation();
+        try
+        {
+            persistence.Save(JsonSerializer.Serialize(pcs));
+        }
+        catch
+        {
+            // A failed durable write must not leave new authorization or
+            // revocation state active only in process memory.
+            pcs = Deserialize(Encoding.UTF8.GetString(before));
+            throw;
+        }
     }
-    private static void Save(string file, Dictionary<string, PcRecord> data)
+
+    private static Dictionary<string, PcRecord> Deserialize(string json)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        string temporary = file + ".tmp";
-        File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(data));
-        File.Move(temporary, file, true);
+        try { return JsonSerializer.Deserialize<Dictionary<string, PcRecord>>(json) ?? []; }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Remote device registry is corrupt; refusing to start with an empty trust database.", error);
+        }
     }
 
     private sealed record Pending(string Kind, string Subject, string PublicKey, string Nonce, DateTimeOffset Expires);
@@ -313,6 +342,38 @@ internal sealed class DeviceRegistry(string path, TimeProvider? timeProvider = n
             revokedPhones ?? new(StringComparer.OrdinalIgnoreCase);
         public DateTimeOffset? RevokedAt { get; set; } = revokedAt;
     }
+}
+
+internal interface IDeviceRegistryPersistence
+{
+    string Load();
+    void Save(string document);
+    bool CheckAvailability();
+}
+
+internal sealed class JsonFileDeviceRegistryPersistence(string path) : IDeviceRegistryPersistence
+{
+    public string Load()
+    {
+        try { return File.Exists(path) ? File.ReadAllText(path) : "{}"; }
+        catch (IOException error)
+        {
+            throw new InvalidDataException("Remote device registry could not be read; refusing to start without trusted-device state.", error);
+        }
+    }
+
+    public void Save(string document)
+    {
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        Directory.CreateDirectory(directory!);
+        string temporary = path + ".tmp";
+        File.WriteAllText(temporary, document);
+        File.Move(temporary, path, true);
+    }
+
+    // File-registry availability is established by a successful startup read;
+    // production hosted deployments are required to use the probed database.
+    public bool CheckAvailability() => true;
 }
 
 internal enum RegistryStatus { Ok, Invalid, Unauthorized, Conflict, NotFound }

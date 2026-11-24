@@ -1,0 +1,7 @@
+**
+!remote-signaling/
+!remote-signaling/*.cs
+!remote-signaling/*.csproj
+!remote-signaling/webrtc.mjs
+!remote-signaling/wwwroot/
+!remote-signaling/wwwroot/**
