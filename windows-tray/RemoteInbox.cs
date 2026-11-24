@@ -42,10 +42,10 @@ internal sealed class RemoteInbox : IDisposable
             {
                 using var identity = PilotIdentity.Load(folder, out _);
                 string credential = await AuthenticateAsync(identity);
-                await SyncTrustedPhonesAsync(identity, credential);
                 DateTimeOffset renewed = DateTimeOffset.UtcNow;
                 DateTimeOffset nextPresence = DateTimeOffset.MinValue;
-                DateTimeOffset nextPhoneSync = DateTimeOffset.UtcNow.AddSeconds(10);
+                DateTimeOffset nextPhoneSync = DateTimeOffset.MinValue;
+                string? phoneSyncIssue = null;
                 while (!stopped.IsCancellationRequested)
                 {
                     if (DateTimeOffset.UtcNow - renewed >= TimeSpan.FromHours(10))
@@ -55,17 +55,31 @@ internal sealed class RemoteInbox : IDisposable
                     }
                     if (DateTimeOffset.UtcNow >= nextPresence)
                     {
-                        await RequestAsync(HttpMethod.Put, "/v1/devices/pc/presence", credential, new { online = true });
+                        await RequestAsync(HttpMethod.Put, "/v1/devices/pc/presence", credential, new { online = true },
+                            "presence heartbeat");
                         nextPresence = DateTimeOffset.UtcNow.AddSeconds(10);
-                        report("Remote access: online");
+                        report(phoneSyncIssue is null ? "Remote access: online" :
+                            "Remote access: online; approved-phone sync pending (" + phoneSyncIssue + ")");
                     }
                     if (DateTimeOffset.UtcNow >= nextPhoneSync)
                     {
-                        await SyncTrustedPhonesAsync(identity, credential);
                         nextPhoneSync = DateTimeOffset.UtcNow.AddSeconds(10);
+                        try
+                        {
+                            await SyncTrustedPhonesAsync(identity, credential);
+                            phoneSyncIssue = null;
+                            report("Remote access: online");
+                        }
+                        catch (OperationCanceledException) when (stopped.IsCancellationRequested) { break; }
+                        catch (Exception error) when (IsRecoverableRemoteError(error))
+                        {
+                            phoneSyncIssue = DescribeFailure(error, "approved-phone sync");
+                            report("Remote access: online; approved-phone sync pending (" + phoneSyncIssue + ")");
+                        }
                     }
                     var pending = await RequestAsync<RemoteConnectRequest[]>(HttpMethod.Get,
-                        "/v1/connections/" + identity.DeviceId + "/pending", credential) ?? [];
+                        "/v1/connections/" + identity.DeviceId + "/pending", credential,
+                        operation: "connection polling") ?? [];
                     foreach (var request in pending)
                     {
                         if (request.Id.Length != 32 || request.PhoneId.Length != 32 || !dispatched.Add(request.Id)) continue;
@@ -78,7 +92,7 @@ internal sealed class RemoteInbox : IDisposable
             catch (Exception error) when (error is HttpRequestException or IOException or
                 UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or TaskCanceledException)
             {
-                report("Remote access: offline (" + error.GetType().Name + ")");
+                report("Remote access: offline (" + DescribeFailure(error, "signaling request") + ")");
                 try { await Task.Delay(5000, stopped.Token); }
                 catch (OperationCanceledException) { break; }
             }
@@ -88,13 +102,14 @@ internal sealed class RemoteInbox : IDisposable
     private async Task<string> AuthenticateAsync(PilotIdentity identity)
     {
         var challenge = await RequestAsync<Challenge>(HttpMethod.Post, "/v1/devices/pc/challenge", null,
-            new { deviceId = identity.DeviceId, publicKey = identity.PublicKey }) ??
+            new { deviceId = identity.DeviceId, publicKey = identity.PublicKey }, "PC authentication challenge") ??
             throw new InvalidDataException("Missing PC challenge.");
         if (challenge.Nonce is null || challenge.Nonce.Length != 64 || !challenge.Nonce.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid PC challenge.");
         string transcript = "remotelink-pc-enroll-v1\n" + identity.DeviceId + "\n" + challenge.Nonce;
         var session = await RequestAsync<CredentialResponse>(HttpMethod.Post, "/v1/devices/pc/complete", null,
-            new { deviceId = identity.DeviceId, nonce = challenge.Nonce, signature = identity.Sign(transcript) }) ??
+            new { deviceId = identity.DeviceId, nonce = challenge.Nonce, signature = identity.Sign(transcript) },
+            "PC authentication proof") ??
             throw new InvalidDataException("Missing PC credential.");
         if (session.Credential is null || session.Credential.Length != 64 ||
             !session.Credential.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid PC credential.");
@@ -120,7 +135,8 @@ internal sealed class RemoteInbox : IDisposable
         try
         {
             var revocations = await RequestAsync<Revocations>(HttpMethod.Get,
-                "/v1/devices/pc/" + identity.DeviceId + "/revocations", credential);
+                "/v1/devices/pc/" + identity.DeviceId + "/revocations", credential,
+                operation: "revocation sync");
             foreach (string phoneId in revocations?.PhoneIds ?? [])
             {
                 approved.Remove(phoneId);
@@ -135,7 +151,8 @@ internal sealed class RemoteInbox : IDisposable
 
         foreach (var phone in approved)
             await RequestAsync(HttpMethod.Post, "/v1/devices/phone", credential,
-                new { pcId = identity.DeviceId, deviceId = phone.Key, publicKey = phone.Value });
+                new { pcId = identity.DeviceId, deviceId = phone.Key, publicKey = phone.Value },
+                "approved-phone sync");
 
         // This cache contains public device IDs only. It lets the companion remove
         // stale server authorization after a phone is revoked from either tray list.
@@ -151,7 +168,8 @@ internal sealed class RemoteInbox : IDisposable
         }
         foreach (string removed in previous.Except(approved.Keys, StringComparer.OrdinalIgnoreCase))
         {
-            try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + removed, credential); }
+            try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + removed, credential,
+                operation: "phone removal sync"); }
             catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
         }
         Directory.CreateDirectory(pilotFolder);
@@ -169,23 +187,37 @@ internal sealed class RemoteInbox : IDisposable
         _ = new DeviceStore(Path.Combine(folder, "phones.dpapi")).Revoke(phoneId);
         using var identity = PilotIdentity.Load(folder, out _);
         string credential = await AuthenticateAsync(identity);
-        try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + phoneId, credential); }
+        try { await RequestAsync<object>(HttpMethod.Delete, "/v1/devices/phone/" + phoneId, credential,
+            operation: "phone revocation"); }
         catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
     }
 
-    private async Task<T?> RequestAsync<T>(HttpMethod method, string path, string? credential, object? body = null)
+    private async Task<T?> RequestAsync<T>(HttpMethod method, string path, string? credential, object? body = null,
+        string operation = "signaling request")
     {
         using var request = new HttpRequestMessage(method, new Uri(origin, path));
         if (credential is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
         if (body is not null) request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, stopped.Token);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+            throw new RemoteHttpException(operation, response.StatusCode);
         return response.StatusCode == System.Net.HttpStatusCode.NoContent ? default :
             await response.Content.ReadFromJsonAsync<T>(cancellationToken: stopped.Token);
     }
 
-    private Task RequestAsync(HttpMethod method, string path, string credential, object body) =>
-        RequestAsync<object>(method, path, credential, body);
+    private Task RequestAsync(HttpMethod method, string path, string credential, object body,
+        string operation = "signaling request") =>
+        RequestAsync<object>(method, path, credential, body, operation);
+
+    private static bool IsRecoverableRemoteError(Exception error) => error is HttpRequestException or IOException or
+        UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or TaskCanceledException;
+
+    private static string DescribeFailure(Exception error, string stage)
+    {
+        if (error is RemoteHttpException httpError)
+            return "HTTP " + (int)httpError.ResponseCode + " during " + httpError.Operation;
+        return error.GetType().Name + " during " + stage;
+    }
 
     public void Dispose()
     {
@@ -198,4 +230,10 @@ internal sealed class RemoteInbox : IDisposable
     private sealed record Challenge(string Nonce);
     private sealed record CredentialResponse(string Credential);
     private sealed record Revocations(string[] PhoneIds);
+    private sealed class RemoteHttpException(string operation, System.Net.HttpStatusCode statusCode)
+        : HttpRequestException("Remote signaling request failed.", null, statusCode)
+    {
+        public string Operation { get; } = operation;
+        public System.Net.HttpStatusCode ResponseCode { get; } = statusCode;
+    }
 }

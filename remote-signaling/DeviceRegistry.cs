@@ -7,6 +7,10 @@ using System.Text.Json;
 // and intentionally held in memory only.
 internal sealed class DeviceRegistry
 {
+    // Keep active trust and permanent revocation history bounded while allowing
+    // the Windows companion's merged trusted-device stores to synchronize.
+    private const int MaxActivePhonesPerPc = 128;
+    private const int MaxPhoneRecordsPerPc = 256;
     private readonly TimeProvider clock;
     private readonly IDeviceRegistryPersistence persistence;
     private readonly object gate = new();
@@ -96,8 +100,12 @@ internal sealed class DeviceRegistry
                 return RegistryResult.Unauthorized;
             var pc = pcs[pcId!];
             if (pc.RevokedPhones.ContainsKey(phoneId)) return RegistryResult.Conflict;
-            if (pc.Phones.TryGetValue(phoneId, out var old) && old != publicKey) return RegistryResult.Conflict;
-            if (!pc.Phones.ContainsKey(phoneId) && pc.Phones.Count >= 32) return RegistryResult.Invalid;
+            if (pc.Phones.TryGetValue(phoneId, out var old))
+                return old == publicKey ? RegistryResult.Ok : RegistryResult.Conflict;
+            if (pc.Phones.Values.Contains(publicKey, StringComparer.Ordinal)) return RegistryResult.Conflict;
+            if (pc.Phones.Count >= MaxActivePhonesPerPc ||
+                pc.Phones.Count + pc.RevokedPhones.Count >= MaxPhoneRecordsPerPc)
+                return RegistryResult.Invalid;
             Commit(() => pc.Phones[phoneId] = publicKey);
             return RegistryResult.Ok;
         }
@@ -118,6 +126,7 @@ internal sealed class DeviceRegistry
             bool existed = pc.Phones.ContainsKey(phoneId);
             bool alreadyRevoked = pc.RevokedPhones.ContainsKey(phoneId);
             if (!existed && !alreadyRevoked) return RegistryResult.NotFound;
+            if (!existed) return RegistryResult.Ok;
             // Tombstones are persisted so the PC's periodic trusted-phone sync
             // cannot silently re-authorize a device the owner revoked.
             Commit(() =>

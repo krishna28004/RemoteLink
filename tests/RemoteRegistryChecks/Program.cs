@@ -202,6 +202,66 @@ try
     var concurrentlyRecovered = new DeviceRegistry(concurrentStore, clock);
     Check(concurrentPhones.All(item => concurrentlyRecovered.BeginPhone(concurrentPcId, item.Id, item.PublicKey).Status == RegistryStatus.Ok),
         "concurrent registry writes persist without losing approved devices");
+
+    var largerPhoneStore = new MemoryRegistryPersistence();
+    var largerPhoneRegistry = new DeviceRegistry(largerPhoneStore, clock);
+    using var largerPhonePc = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    string largerPhonePcId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    string largerPhonePcKey = Convert.ToBase64String(largerPhonePc.ExportSubjectPublicKeyInfo());
+    var largerPhoneChallenge = largerPhoneRegistry.BeginPc(largerPhonePcId, largerPhonePcKey);
+    Check(largerPhoneRegistry.CompletePc(largerPhonePcId, largerPhoneChallenge.Nonce!,
+        Sign(largerPhonePc, largerPhoneChallenge.Transcript!), out var largerPhoneCredential).Status == RegistryStatus.Ok,
+        "larger trusted-phone test PC authenticates");
+    var largerPhoneKeys = Enumerable.Range(0, 128).Select(_ =>
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return (Id: Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
+            PublicKey: Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
+    }).ToArray();
+    Check(largerPhoneKeys.Take(35).All(item => largerPhoneRegistry.AuthorizePhone(
+        largerPhoneCredential!, item.Id, item.PublicKey).Status == RegistryStatus.Ok),
+        "all 35 approved devices from merged Windows stores synchronize");
+    Check(largerPhoneKeys.Skip(35).All(item => largerPhoneRegistry.AuthorizePhone(
+        largerPhoneCredential!, item.Id, item.PublicKey).Status == RegistryStatus.Ok),
+        "phone registry accepts the configured 128 active-device capacity");
+    int writesBeforeDuplicate = largerPhoneStore.WriteCount;
+    Check(largerPhoneRegistry.AuthorizePhone(largerPhoneCredential!, largerPhoneKeys[0].Id,
+        largerPhoneKeys[0].PublicKey).Status == RegistryStatus.Ok,
+        "same phone registration is idempotent at the capacity limit");
+    Check(largerPhoneStore.WriteCount == writesBeforeDuplicate,
+        "repeated phone sync does not rewrite the registry document");
+    using var overflowPhone = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    string overflowKey = Convert.ToBase64String(overflowPhone.ExportSubjectPublicKeyInfo());
+    Check(largerPhoneRegistry.AuthorizePhone(largerPhoneCredential!,
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), overflowKey).Status == RegistryStatus.Invalid,
+        "new phone beyond the active-device limit is rejected");
+    Check(largerPhoneRegistry.AuthorizePhone(largerPhoneCredential!,
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), largerPhoneKeys[0].PublicKey).Status == RegistryStatus.Conflict,
+        "one active public key cannot register under multiple phone IDs");
+
+    var replacementPhoneKeys = Enumerable.Range(0, 128).Select(_ =>
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return (Id: Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
+            PublicKey: Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
+    }).ToArray();
+    for (int index = 0; index < largerPhoneKeys.Length; index++)
+    {
+        Check(largerPhoneRegistry.RevokePhone(largerPhoneCredential!, largerPhoneKeys[index].Id).Status == RegistryStatus.Ok,
+            "phone revocation succeeds while registry records are bounded");
+        Check(largerPhoneRegistry.AuthorizePhone(largerPhoneCredential!, replacementPhoneKeys[index].Id,
+            replacementPhoneKeys[index].PublicKey).Status == RegistryStatus.Ok,
+            "a replacement phone can enroll while lifetime record capacity remains");
+    }
+    Check(largerPhoneRegistry.RevokePhone(largerPhoneCredential!, replacementPhoneKeys[0].Id).Status == RegistryStatus.Ok,
+        "revocation remains available at the lifetime record limit");
+    int writesBeforeRepeatedRevocation = largerPhoneStore.WriteCount;
+    Check(largerPhoneRegistry.RevokePhone(largerPhoneCredential!, replacementPhoneKeys[0].Id).Status == RegistryStatus.Ok &&
+        largerPhoneStore.WriteCount == writesBeforeRepeatedRevocation,
+        "repeated revocation is idempotent without rewriting the registry");
+    Check(largerPhoneRegistry.AuthorizePhone(largerPhoneCredential!,
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(16)), overflowKey).Status == RegistryStatus.Invalid,
+        "lifetime phone records remain bounded after repeated revoke-and-replace cycles");
     Console.WriteLine("RemoteRegistryChecks passed.");
 }
 finally { Directory.Delete(root, true); }
@@ -226,11 +286,13 @@ sealed class MemoryRegistryPersistence : IDeviceRegistryPersistence
 {
     private string document = "{}";
     public bool FailWrites { get; set; }
+    public int WriteCount { get; private set; }
     public string Load() => document;
     public void Save(string value)
     {
         if (FailWrites) throw new IOException("Injected persistence failure.");
         document = value;
+        WriteCount++;
     }
     public bool CheckAvailability() => !FailWrites;
 }
