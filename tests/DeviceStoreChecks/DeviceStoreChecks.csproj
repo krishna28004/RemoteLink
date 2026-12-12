@@ -17,6 +17,6 @@
     <Compile Include="../../windows-companion/Input/PresentationInput.cs" Link="PresentationInput.cs" />
     <Compile Include="../../windows-companion/Input/PresentationController.cs" Link="PresentationController.cs" />
     <Compile Include="../../windows-companion/Input/WindowsPower.cs" Link="WindowsPower.cs" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
 </Project>
