@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
-  mobile_scanner: ^7.5.0
+  mobile_scanner: ^7.5.1
   pointycastle: ^3.9.1
   flutter_secure_storage: ^11.2.0
   flutter_webrtc: 1.6.3
