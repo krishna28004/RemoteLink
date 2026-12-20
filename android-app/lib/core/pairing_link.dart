@@ -54,10 +54,16 @@ class PairingLink {
       );
     }
     if (fragment.keys.any(
-      (key) => !const {'pair', 'ca', 'remote', 'pcid', 'pc'}.contains(key),
+      (key) => !const {'v', 'pair', 'ca', 'remote', 'pcid', 'pc'}.contains(key),
     )) {
       throw const FormatException(
         'The PC pairing QR contains unsupported data.',
+      );
+    }
+    final version = fragment['v'];
+    if (version != null && version != '1') {
+      throw const FormatException(
+        'This PC pairing QR uses an unsupported format. Update RemoteLink on both devices.',
       );
     }
     final match = _invitationPattern.firstMatch(

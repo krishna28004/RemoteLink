@@ -16,10 +16,56 @@ import 'video_liveness.dart';
 
 /// Native Flutter client for the existing RemoteLink remote-signaling protocol.
 /// Device enrollment and signed peer proof happen before controls are enabled.
+enum RemoteConnectFailure { offline, peerPath, noRelay, relayStarting }
+
 class RemoteLinkRemoteClient implements RemoteLinkInputClient {
-  RemoteLinkRemoteClient(this.device, {required this.onStatus});
+  RemoteLinkRemoteClient(
+    this.device, {
+    required this.onStatus,
+    this.onDiagnostic,
+  });
+  final void Function(String stage, String result)? onDiagnostic;
 
   static const bool _forceRelay = bool.fromEnvironment('REMOTELINK_FORCE_TURN');
+  static const bool _diagnostic = bool.fromEnvironment(
+    'REMOTELINK_DIAGNOSTICS',
+  );
+  final String _diagnosticId = DateTime.now().microsecondsSinceEpoch
+      .toRadixString(36);
+  String _diagnosticStage = 'created';
+
+  void _trace(String stage) {
+    _diagnosticStage = stage.split(' ').first;
+    onDiagnostic?.call(
+      _diagnosticStage,
+      stage.contains(' ') ? stage.substring(stage.indexOf(' ') + 1) : 'ok',
+    );
+    if (_diagnostic) debugPrint('RemoteLinkDiag $_diagnosticId $stage');
+  }
+
+  void _traceFailure(Object error) {
+    final category = switch (error) {
+      SocketException() => 'network',
+      HttpException() => 'http',
+      WebSocketException() => 'websocket',
+      HandshakeException() => 'tls',
+      TimeoutException() => 'timeout',
+      FormatException() => 'invalid_response',
+      RemoteConnectFailure value => value.name,
+      _ => error.runtimeType.toString(),
+    };
+    final status = error is HttpException
+        ? RegExp(r'HTTP (\d{3})').firstMatch(error.message)?.group(1)
+        : null;
+    onDiagnostic?.call(
+      'failure',
+      '$_diagnosticStage: $category${status == null ? '' : ' HTTP $status'}',
+    );
+    if (!_diagnostic) return;
+    debugPrint(
+      'RemoteLinkDiag $_diagnosticId failure $_diagnosticStage $category${status == null ? '' : ' $status'}',
+    );
+  }
 
   final TrustedPc device;
   final void Function(String) onStatus;
@@ -201,11 +247,48 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     String? bearer,
     Object? body,
     String method = 'POST',
+    Duration? budget,
   }) async {
     if (_closed) throw StateError('Remote connection was closed.');
-    final request = await _http
-        .openUrl(method, Uri.parse(origin).resolve(path))
-        .timeout(const Duration(seconds: 8));
+    const stageTimeout = Duration(seconds: 8);
+    final requestClock = budget == null ? null : (Stopwatch()..start());
+    Duration timeLeft() {
+      if (budget == null) return stageTimeout;
+      final remaining = budget - requestClock!.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('HTTPS request');
+      return remaining < stageTimeout ? remaining : stageTimeout;
+    }
+
+    final category = path.contains('/signal-ticket')
+        ? 'signal_ticket'
+        : path.endsWith('/ice')
+        ? 'ice_config'
+        : path.endsWith('/join')
+        ? 'room_join'
+        : path.contains('/phone/challenge')
+        ? 'phone_challenge'
+        : path.contains('/phone/complete')
+        ? 'phone_proof'
+        : path.endsWith('/presence')
+        ? 'pc_presence'
+        : path.contains('/connections/')
+        ? 'connection_request'
+        : 'other';
+    _trace('http_start $category');
+    _diagnosticStage = 'http_$category';
+    final open = _http.openUrl(method, Uri.parse(origin).resolve(path));
+    late final HttpClientRequest request;
+    try {
+      request = await open.timeout(timeLeft());
+    } on TimeoutException {
+      unawaited(
+        open.then<void>(
+          (lateRequest) => lateRequest.abort(),
+          onError: (Object _) {},
+        ),
+      );
+      rethrow;
+    }
     request.followRedirects = false;
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
     if (bearer != null) {
@@ -215,11 +298,19 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       request.headers.contentType = ContentType.json;
       request.write(jsonEncode(body));
     }
-    final response = await request.close().timeout(const Duration(seconds: 8));
-    final content = await utf8.decoder
-        .bind(response)
-        .join()
-        .timeout(const Duration(seconds: 8));
+    late final HttpClientResponse response;
+    late final String content;
+    try {
+      final headersTimeout = timeLeft();
+      response = await request.close().timeout(headersTimeout);
+      _trace('http_response $category ${response.statusCode}');
+      _diagnosticStage = 'http_$category';
+      final bodyTimeout = timeLeft();
+      content = await utf8.decoder.bind(response).join().timeout(bodyTimeout);
+    } on TimeoutException {
+      request.abort();
+      rethrow;
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw HttpException('$path returned HTTP ${response.statusCode}.');
     }
@@ -232,6 +323,19 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   }
 
   Future<void> connect() async {
+    _ready.future.ignore(); // Transport callbacks can fail before setup awaits readiness.
+    onDiagnostic?.call('attempt_id', _correlationId);
+    try {
+      await _connect();
+    } catch (error) {
+      _traceFailure(error);
+      await _captureIceSummary();
+      rethrow;
+    }
+  }
+
+  Future<void> _connect() async {
+    _trace('remote_start');
     final origin = device.remoteOrigin;
     final pcId = device.remotePcId;
     final pcKey = device.remotePcKey;
@@ -251,6 +355,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Authenticating with RemoteLink…');
     final phoneCredential = await _authenticatePhone(origin, pcId, device.id);
+    _trace('phone_authenticated');
+    _trace('presence_started');
+    onStatus('Checking whether your PC is available…');
+    await _waitForPcPresence(origin, pcId, phoneCredential);
+    _trace('presence_online');
     final created = await _request(
       origin,
       '/v1/connections/$pcId',
@@ -264,6 +373,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       );
     }
     onStatus('Waiting for your PC…');
+    onDiagnostic?.call('attempt_id', _traceId(requestId));
+    _trace('pc_request_created');
     Map<String, dynamic>? session;
     final wait = Stopwatch()..start();
     for (
@@ -278,6 +389,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         bearer: phoneCredential,
         method: 'GET',
       );
+      _trace('pc_request_${pending['state'] ?? 'unknown'}');
       if (pending['state'] == 'ready') {
         session = pending;
         break;
@@ -285,11 +397,13 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     if (_closed) return;
     if (session == null) {
+      _trace('pc_request_timeout');
       throw StateError(
         'The PC did not answer within 40 seconds. Check that it is awake and RemoteLink is running.',
       );
     }
     final room = session['roomId'];
+    _trace('pc_room_ready');
     final invitation = session['invitation'];
     if (room is! String ||
         !RegExp(r'^[A-Fa-f0-9]{32}$').hasMatch(room) ||
@@ -300,12 +414,14 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       );
     }
     _roomId = room;
+    onDiagnostic?.call('room_trace', _traceId(room));
     final joined = await _request(
       origin,
       '/v1/rooms/$room/join',
       bearer: invitation,
     );
     final token = joined['phoneToken'];
+    _trace('room_join_complete');
     if (token is! String || !RegExp(r'^[A-Fa-f0-9]{64}$').hasMatch(token)) {
       throw const FormatException(
         'Signaling returned an invalid session token.',
@@ -313,6 +429,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     }
     onStatus('Negotiating secure WebRTC connection…');
     await _negotiate(origin, token);
+    _trace('offer_dispatched');
     await _ready.future.timeout(const Duration(seconds: 30));
     _heartbeat = Timer.periodic(const Duration(seconds: 4), (_) {
       if (_closed) return;
@@ -327,8 +444,72 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         _ping = Stopwatch()..start();
       }
     });
-    _path = await _selectedPath();
+    _path = await _captureIceSummary();
+    onDiagnostic?.call('selected_route', _path ?? 'unknown');
     onStatus('Connected remotely to ${device.name}.');
+  }
+
+  /// A signaling restart clears its in-memory presence table. The Windows
+  /// tray republishes presence on its 10-second heartbeat, so one immediate
+  /// `online: false` response is not enough to conclude that the PC is offline.
+  /// Retry only this idempotent authenticated GET; never retry enrollment,
+  /// connection creation, approvals, or other state-changing requests.
+  Future<void> _waitForPcPresence(
+    String origin,
+    String pcId,
+    String phoneCredential,
+  ) async {
+    const deadline = Duration(seconds: 36);
+    const backoffSeconds = [1, 2, 4, 6];
+    final elapsed = Stopwatch()..start();
+    Object? lastTransientError;
+    var attempt = 0;
+
+    while (!_closed && elapsed.elapsed < deadline) {
+      _diagnosticStage = 'presence';
+      try {
+        final presence = await _request(
+          origin,
+          '/v1/devices/pc/$pcId/presence',
+          bearer: phoneCredential,
+          method: 'GET',
+          budget: deadline - elapsed.elapsed,
+        );
+        if (presence['online'] == true) return;
+        // A valid offline response supersedes an earlier transient network
+        // error and allows time for the PC's heartbeat to repopulate presence.
+        lastTransientError = null;
+      } catch (error) {
+        final status = connectionHttpStatus(error);
+        final retryable =
+            error is SocketException ||
+            error is TimeoutException ||
+            (error is HttpException &&
+                (status == 502 || status == 503 || status == 504));
+        if (!retryable) rethrow;
+        lastTransientError = error;
+      }
+
+      if (_closed || elapsed.elapsed >= deadline) break;
+      onStatus('Waiting for your PC to reconnect…');
+      _trace('presence_wait');
+      final baseSeconds =
+          backoffSeconds[attempt < backoffSeconds.length
+              ? attempt
+              : backoffSeconds.length - 1];
+      attempt++;
+      final jitter = 0.8 + Random.secure().nextDouble() * 0.4;
+      var delay = Duration(milliseconds: (baseSeconds * jitter * 1000).round());
+      final remaining = deadline - elapsed.elapsed;
+      if (delay > remaining) delay = remaining;
+      await Future<void>.delayed(delay);
+    }
+
+    if (_closed) throw StateError('Remote connection was closed.');
+    _diagnosticStage = 'http_pc_presence';
+    if (lastTransientError != null) throw lastTransientError;
+    _trace('presence_offline');
+    throw RemoteConnectFailure.offline;
   }
 
   Future<String> _authenticatePhone(
@@ -388,6 +569,25 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         'Remote service returned no ICE configuration.',
       );
     }
+    _trace('ice_configuration_received ${servers.length}');
+    final hasRelay = servers.whereType<Map>().any((server) {
+      final urls = server['urls'];
+      return (urls is List ? urls : [urls]).whereType<String>().any(
+        (url) => url.startsWith('turn:') || url.startsWith('turns:'),
+      );
+    });
+    final pending = !hasRelay && ice['relayPending'] == true;
+    _trace(
+      hasRelay
+          ? 'relay_available'
+          : pending
+          ? 'relay_pending'
+          : 'direct_only',
+    );
+    if (_forceRelay && pending) throw RemoteConnectFailure.relayStarting;
+    if (_forceRelay && !hasRelay) {
+      throw StateError('Relay testing requires a configured TURN service.');
+    }
     final ticketResponse = await _request(
       origin,
       '$roomPath/signal-ticket',
@@ -400,13 +600,22 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       );
     }
     final peer = await createPeerConnection({
-      'iceServers': servers,
+      'iceServers': remoteIceServers(servers, relayOnly: _forceRelay),
       'sdpSemantics': 'unified-plan',
       if (_forceRelay) 'iceTransportPolicy': 'relay',
     });
+    _trace('peer_created');
+    if (_closed) {
+      await peer.dispose();
+      throw StateError('Connection cancelled.');
+    }
     _peer = peer;
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
+    if (_closed) {
+      await renderer.dispose();
+      throw StateError('Connection cancelled.');
+    }
     _screenRenderer = renderer;
     renderer.onFirstFrameRendered = () {
       if (_closed || !_screenSourceApproved || renderer.srcObject == null) {
@@ -417,8 +626,14 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       _firstFrameMs = _screenStart.elapsedMilliseconds;
       _screenStatus.value = 'Live desktop';
     };
-    peer.onIceConnectionState = (state) => _iceState = state.name;
-    peer.onIceGatheringState = (state) => _iceGathering = state.name;
+    peer.onIceConnectionState = (state) {
+      _iceState = state.name;
+      _trace('ice_state ${state.name}');
+    };
+    peer.onIceGatheringState = (state) {
+      _iceGathering = state.name;
+      _trace('ice_gathering ${state.name}');
+    };
     peer.onTrack = (event) {
       if (event.track.kind != 'video' || _closed) return;
       _remoteScreenTrack = event.track;
@@ -474,6 +689,19 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         return;
       }
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        if (!_ready.isCompleted) {
+          _trace('peer_path_failed');
+          _ready.completeError(
+            !hasRelay &&
+                    peer.iceConnectionState ==
+                        RTCIceConnectionState.RTCIceConnectionStateFailed
+                ? (pending
+                      ? RemoteConnectFailure.relayStarting
+                      : RemoteConnectFailure.noRelay)
+                : RemoteConnectFailure.peerPath,
+          );
+          return;
+        }
         _iceRecoveryStarted ??= DateTime.now();
         unawaited(_tryIceRestart());
       }
@@ -482,11 +710,31 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       origin,
       '$roomPath/signal',
     ).replace(scheme: 'wss');
-    _signal = await WebSocket.connect(
+    _trace('websocket_connecting');
+    final opening = WebSocket.connect(
       socketUri.toString(),
       protocols: ['remotelink.signal.v1', 'ticket.$ticket'],
       headers: {'Origin': Uri.parse(origin).origin},
-    ).timeout(const Duration(seconds: 10));
+    );
+    final opened = await opening.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {
+        unawaited(
+          opening
+              .then<void>((lateSocket) async {
+                await lateSocket.close();
+              })
+              .catchError((Object _) {}),
+        );
+        throw TimeoutException('Signaling socket timed out.');
+      },
+    );
+    if (_closed) {
+      await opened.close();
+      throw StateError('Connection cancelled.');
+    }
+    _signal = opened;
+    _trace('websocket_connected');
     peer.onIceCandidate = (candidate) {
       final map = candidate.toMap() as Map<String, dynamic>;
       if (candidate.candidate == null) return;
@@ -503,12 +751,14 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         _signalWork = _signalWork.then((_) => _handleSignal(data)).catchError((
           Object error,
         ) {
+          _traceFailure(error);
           if (!_ready.isCompleted) _ready.completeError(error);
           onStatus('Remote signaling message was rejected.');
         });
       },
       onError: (Object error) {
         if (_closed) return;
+        _traceFailure(error);
         if (connected) {
           // The authenticated input/media path is independent of signaling.
           // A stable negotiated video slot can still replace its capture track.
@@ -518,19 +768,30 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
         onStatus('Remote signaling connection failed.');
       },
       onDone: () {
+        _trace('websocket_closed');
         if (!_closed && !_ready.isCompleted) {
           _ready.completeError(StateError('Remote signaling closed.'));
         }
       },
     );
+    _trace('offer_create_started');
     final offer = await peer.createOffer();
+    _trace('offer_created');
     _sdpStage = "offer created";
     _updatingLocalDescription = true;
     await peer.setLocalDescription(offer);
+    _trace('local_description_set');
     await _sendLocalDescription();
+    _trace('offer_sent');
   }
 
   Uri baseUri(String origin, String path) => Uri.parse(origin).resolve(path);
+
+  String _traceId(String id) => SHA256Digest()
+      .process(utf8.encode(id.toLowerCase()))
+      .take(8)
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
 
   void _sendSignal(Map<String, Object?> message) {
     final socket = _signal;
@@ -553,7 +814,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       final servers = ice['iceServers'];
       if (servers is! List) return;
       await peer.setConfiguration({
-        'iceServers': servers,
+        'iceServers': remoteIceServers(servers, relayOnly: _forceRelay),
         if (_forceRelay) 'iceTransportPolicy': 'relay',
       });
     } catch (_) {
@@ -623,6 +884,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           description['type'] as String,
         ),
       );
+      _trace('remote_description_${description['type']}');
       _sdpStage = description['type'] == 'offer'
           ? 'offer accepted'
           : 'answer accepted';
@@ -659,6 +921,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       throw StateError('Could not create a WebRTC description.');
     }
     _sendSignal({'type': 'description', 'description': local.toMap()});
+    _trace('local_description_sent_${local.type}');
     _localDescriptionSent = true;
     _updatingLocalDescription = false;
     for (final candidate in _pendingLocalCandidates.toList()) {
@@ -673,6 +936,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           reliable &&
           !_inputReady.isCompleted) {
         _inputReady.complete();
+        _trace('control_channel_open');
       }
       if (reliable &&
           state == RTCDataChannelState.RTCDataChannelClosed &&
@@ -929,21 +1193,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   @override
   void sendLaserPosition(int x, int y) {
     if (_closed || x < 0 || x > 1000 || y < 0 || y > 1000) return;
-    final payload = jsonEncode({
-      'v': 1,
-      'type': 'laser-position',
-      'x': x,
-      'y': y,
-    });
-    final channel = _motion?.state == RTCDataChannelState.RTCDataChannelOpen
-        ? _motion
-        : _input?.state == RTCDataChannelState.RTCDataChannelOpen
-        ? _input
-        : null;
-    if (channel == null || (channel.bufferedAmount ?? 2048) >= 1024) return;
-    unawaited(
-      channel.send(RTCDataChannelMessage(payload)).catchError((Object _) {}),
-    );
+    // Use the same ordered queue as the laser on/off commands.
+    send('laser-position', {'x': x, 'y': y});
   }
 
   Future<void> _sampleVideo() async {
@@ -1111,27 +1362,72 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     return true;
   }
 
-  Future<String?> _selectedPath() async {
+  Future<String?> _captureIceSummary() async {
     final peer = _peer;
     if (peer == null) return null;
     try {
-      final reports = await peer.getStats();
-      for (final report in reports) {
-        if (report.type != 'candidate-pair' ||
-            report.values['state'] != 'succeeded' ||
-            report.values['nominated'] != true) {
-          continue;
-        }
-        final localId = report.values['localCandidateId'];
-        final remoteId = report.values['remoteCandidateId'];
-        final local = reports.where((item) => item.id == localId).firstOrNull;
-        final remote = reports.where((item) => item.id == remoteId).firstOrNull;
-        if (local?.values['candidateType'] == 'relay' ||
-            remote?.values['candidateType'] == 'relay') {
-          return 'relay';
-        }
-        return 'direct';
-      }
+      final reports = await peer.getStats().timeout(
+        const Duration(milliseconds: 600),
+      );
+      const types = ['host', 'srflx', 'prflx', 'relay'];
+      final byId = {for (final report in reports) report.id: report.values};
+      final transport = reports
+          .where(
+            (report) =>
+                report.type == 'transport' &&
+                report.values['selectedCandidatePairId'] is String,
+          )
+          .firstOrNull
+          ?.values;
+      final pairs = reports.where((report) => report.type == 'candidate-pair');
+      final succeeded = pairs.where(
+        (report) => report.values['state'] == 'succeeded',
+      );
+      final nominated = succeeded.where(
+        (report) => report.values['nominated'] == true,
+      );
+      final pair =
+          byId[transport?['selectedCandidatePairId']] ??
+          (nominated.length == 1 ? nominated.single.values : null);
+      final local = byId[pair?['localCandidateId']];
+      final remote = byId[pair?['remoteCandidateId']];
+      String safe(Object? value, List<String> allowed) =>
+          value is String && allowed.contains(value) ? value : 'unknown';
+      String counts(String side) => types
+          .map(
+            (type) => reports
+                .where(
+                  (report) =>
+                      report.type == '$side-candidate' &&
+                      report.values['candidateType'] == type,
+                )
+                .length,
+          )
+          .join('/');
+      String number(Object? value) =>
+          value is num && value.isFinite && value >= 0
+          ? value.round().toString()
+          : 'unknown';
+      final localType = safe(local?['candidateType'], types);
+      final remoteType = safe(remote?['candidateType'], types);
+      final protocol = safe(local?['protocol'], ['udp', 'tcp']);
+      final dtls = safe(transport?['dtlsState'], [
+        'new',
+        'connecting',
+        'connected',
+        'failed',
+        'closed',
+      ]);
+      final rtt = pair?['currentRoundTripTime'];
+      onDiagnostic?.call(
+        'ice_summary',
+        'host/srflx/prflx/relay local ${counts('local')}, remote ${counts('remote')}; '
+            'checks ${succeeded.length}/${pairs.length} succeeded; selected $localType/$remoteType $protocol; '
+            'DTLS $dtls; RTT ms ${number(rtt is num ? rtt * 1000 : null)}; '
+            'bytes sent/received ${number(pair?['bytesSent'])}/${number(pair?['bytesReceived'])}',
+      );
+      if (localType == 'relay' || remoteType == 'relay') return 'relay';
+      if (localType != 'unknown' && remoteType != 'unknown') return 'direct';
     } catch (_) {}
     return null;
   }

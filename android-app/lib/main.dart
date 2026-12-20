@@ -4,7 +4,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
+import 'core/connection_diagnostics.dart';
+import 'core/bluetooth.dart';
 import 'core/device_identity.dart';
 import 'core/connection_policy.dart';
 import 'core/lan_client.dart';
@@ -12,7 +15,11 @@ import 'core/pairing_link.dart';
 import 'core/remote_webrtc_client.dart';
 import 'core/trusted_pc_store.dart';
 import 'features/control/control_widgets.dart';
+import 'features/control/air_mouse_page.dart';
+import 'features/control/pad_style.dart';
+import 'features/control/keyboard_sheet.dart';
 import 'features/control/presentation_page.dart';
+import 'features/control/wake_pc.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,14 +36,34 @@ class RemoteLinkApp extends StatelessWidget {
     theme: ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      scaffoldBackgroundColor: graphite,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: graphite,
+        foregroundColor: frost,
+        surfaceTintColor: Colors.transparent,
+        centerTitle: false,
+        titleTextStyle: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -.5,
+          color: frost,
+        ),
+      ),
       colorScheme:
           ColorScheme.fromSeed(
-            seedColor: const Color(0xFF69E5DA),
+            seedColor: amber,
             brightness: Brightness.dark,
           ).copyWith(
-            surface: const Color(0xFF10151D),
-            surfaceContainer: const Color(0xFF1A222E),
-            surfaceContainerHigh: const Color(0xFF242F3D),
+            primary: amber,
+            onPrimary: graphite,
+            surface: graphite,
+            onSurface: frost,
+            surfaceContainer: const Color(0xff252526),
+            surfaceContainerHigh: charcoal,
+            secondaryContainer: amber,
+            onSecondaryContainer: graphite,
+            surfaceContainerLow: const Color(0xff212122),
+            surfaceContainerHighest: const Color(0xff404043),
           ),
     ),
     home: const RemoteLinkHome(),
@@ -57,18 +84,62 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   final _trustedPcStore = TrustedPcStore();
   RemoteLinkInputClient? _client;
   List<TrustedPc> _trustedPcs = [];
-  String _status = 'Scan the temporary pairing QR shown on your PC.';
+  String _status = '';
   bool _connected = false;
   bool _busy = false;
+  bool _connectingSaved = false;
   bool _manual = false;
   bool _loadingDevices = true;
   bool _autoReconnectEnabled = true;
   bool _foreground = true;
   String? _selectedPcId;
   Timer? _reconnectTimer;
+  static const _networkChannel = MethodChannel('remotelink/network');
   int _reconnectAttempt = 0;
   double _sensitivity = 1;
   int _connectionGeneration = 0;
+  final _diagnostics = ConnectionDiagnosticReport();
+
+  void _updateDiagnostic(String stage, String value) =>
+      _diagnostics.update(stage, value, _selectedPc);
+
+  Future<void> _showConnectionDiagnostics() async {
+    final network = await ConnectionDiagnosticReport.readNetwork();
+    if (!mounted) return;
+    _diagnostics.network = network;
+    _updateDiagnostic('refresh', '');
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Connection diagnostics'),
+        content: SingleChildScrollView(
+          child: ValueListenableBuilder<String>(
+            valueListenable: _diagnostics.report,
+            builder: (_, report, _) => SelectableText(report),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(
+                ClipboardData(text: _diagnostics.report.value),
+              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Diagnostics copied')),
+                );
+              }
+            },
+            child: const Text('Copy results'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   TrustedPc? get _selectedPc {
     for (final device in _trustedPcs) {
@@ -81,7 +152,54 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _networkChannel.setMethodCallHandler((call) async {
+      if (call.method == 'networkAvailable') _checkNetwork();
+    });
     unawaited(_loadTrustedPcs());
+  }
+
+  Timer? _networkTimer;
+  void _checkNetwork() {
+    _networkTimer?.cancel();
+    final generation = _connectionGeneration;
+    _networkTimer = Timer(const Duration(milliseconds: 650), () async {
+      final network = await ConnectionDiagnosticReport.readNetwork();
+      final pc = _selectedPc;
+      if (!mounted ||
+          !_foreground ||
+          !_autoReconnectEnabled ||
+          generation != _connectionGeneration ||
+          pc == null ||
+          (_busy && !_connectingSaved)) {
+        return;
+      }
+      final leaveLan = shouldLeaveLan(
+        network: network,
+        lan: _client is RemoteLinkLanClient,
+        hasRemote:
+            pc.remoteOrigin != null &&
+            pc.remotePcId != null &&
+            pc.remotePcKey != null,
+      );
+      if (leaveLan && _connectingSaved) {
+        // The cellular default route cannot complete the old private LAN login.
+        final stale = _client;
+        final cancelled = ++_connectionGeneration;
+        _client = null;
+        await stale?.close();
+        if (!mounted || cancelled != _connectionGeneration) return;
+        setState(() {
+          _busy = false;
+          _connectingSaved = false;
+          _connected = false;
+        });
+        if (!_foreground || !_autoReconnectEnabled) return;
+      }
+      if (_busy || (!leaveLan && _connected && _client?.connected == true)) {
+        return;
+      }
+      await _connectTrusted(pc, automatic: true, refresh: true);
+    });
   }
 
   Future<void> _loadTrustedPcs() async {
@@ -129,7 +247,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       _reconnectTimer?.cancel();
       return;
     }
-    if (state == AppLifecycleState.resumed) _foreground = true;
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      _checkNetwork();
+    }
     if (state != AppLifecycleState.resumed ||
         !_autoReconnectEnabled ||
         _selectedPcId == null) {
@@ -148,22 +269,32 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   void dispose() {
     ++_connectionGeneration;
     WidgetsBinding.instance.removeObserver(this);
+    _networkChannel.setMethodCallHandler(null);
+    _networkTimer?.cancel();
     _reconnectTimer?.cancel();
     _linkInput.dispose();
     _textInput.dispose();
+    _diagnostics.report.dispose();
     final client = _client;
     if (client != null) unawaited(client.close());
     super.dispose();
   }
 
   Future<void> _scan() async {
+    _pauseReconnect();
     final value = await Navigator.of(context)
         .push<String>(MaterialPageRoute(builder: (_) => const ScanPage()));
     if (value != null && mounted) unawaited(_pair(value));
   }
 
+  void _pauseReconnect() {
+    _autoReconnectEnabled = false;
+    _reconnectTimer?.cancel();
+  }
+
   Future<void> _pair(String value) async {
     if (_busy) return;
+    _pauseReconnect();
     PairingLink link;
     try {
       link = PairingLink.parse(value);
@@ -206,7 +337,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         final certificatePem = link.trustedCertificatePem;
         final record = TrustedPc(
           id: deviceId,
-          name: link.origin.host,
+          name: client.pcName ?? link.origin.host,
           origin: link.origin.toString(),
           certificatePem: certificatePem == null
               ? null
@@ -217,9 +348,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           remotePcKey: link.remotePcKey,
           phonePublicKey: identity.publicKey,
         );
-        pairedDevice = record;
         final devices = [..._trustedPcs.where((d) => d.id != deviceId), record];
         await _trustedPcStore.save(devices);
+        pairedDevice = record;
+        _autoReconnectEnabled = true;
+        _reconnectAttempt = 0;
+        _networkTimer?.cancel();
         await _trustedPcStore.select(deviceId);
         if (mounted) {
           setState(() {
@@ -228,20 +362,26 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           });
         }
         remembered = true;
-      } catch (error) {
+      } catch (_) {
         if (mounted) {
-          setState(
-            () => _status =
-                'Pairing approved, but this PC could not be saved securely: $error',
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'This connection may not be remembered. Check My PCs before pairing again.',
+              ),
+            ),
           );
         }
       }
       await client.connect();
+      if (!client.connected) {
+        throw const SocketException('Control link closed.');
+      }
       if (mounted && generation == _connectionGeneration) {
         setState(() {
           _connected = true;
           _status = remembered
-              ? 'Connected to ${link.origin.host}.'
+              ? 'Connected to ${client.pcName ?? link.origin.host}.'
               : 'Connected for this session. Pair this phone again to save it.';
         });
       }
@@ -250,11 +390,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       if (mounted && generation == _connectionGeneration) {
         setState(() {
           _client = null;
-          _status = error.toString().contains('CERTIFICATE_VERIFY_FAILED')
-              ? (link.trustedCertificatePem != null
-                    ? 'The PC certificate did not match this QR. Restart the latest RemoteLink tray on Windows and scan a fresh pairing QR.'
-                    : 'Secure certificate validation failed. Check the PC address and scan a fresh pairing QR.')
-              : 'Connection failed: $error';
+          _status = _pairingErrorMessage(error);
         });
       }
     } finally {
@@ -262,34 +398,78 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         setState(() => _busy = false);
       }
     }
-    // Pairing uses the local authorization channel. Start the saved WebRTC
-    // session after registration so screen sharing is available immediately.
-    final saved = pairedDevice;
-    if (mounted && _connected && saved != null && saved.remoteOrigin != null) {
-      await _connectTrusted(saved, refresh: true);
+    // The approved LAN session is already ready for control.
+  }
+
+  String _pairingErrorMessage(Object error) {
+    if (error is TimeoutException) {
+      return 'The PC did not answer the pairing request. Keep RemoteLink open on Windows and try again.';
     }
+    if (error is SocketException) {
+      final detail = error.message.toLowerCase();
+      if (detail.contains('failed host lookup') ||
+          detail.contains('no address associated')) {
+        return 'The pairing address cannot be found. The PC may be offline or this QR uses an expired temporary link.';
+      }
+      return 'For first setup, join the same Wi-Fi router as the PC. The PC can also use Ethernet. Then scan again.';
+    }
+    if (error is HandshakeException ||
+        error.toString().contains('CERTIFICATE_VERIFY_FAILED')) {
+      return 'The PC certificate could not be verified. Restart RemoteLink on Windows and scan a fresh QR.';
+    }
+    if (error is HttpException) {
+      final status = RegExp(r'HTTP (\d{3})')
+          .firstMatch(error.message)
+          ?.group(1);
+      return switch (status) {
+        '400' => 'This pairing QR is expired or already used. Generate a fresh QR on Windows.',
+        '403' => 'The pairing request was rejected by Windows. Scan the current QR shown by the RemoteLink tray.',
+        '429' => 'Too many pairing attempts. Wait a minute, then scan the current QR again.',
+        '500' || '502' || '503' || '504' => 'The RemoteLink pairing service is temporarily unavailable. Keep the PC online and retry.',
+        _ =>
+          'RemoteLink rejected the pairing request (HTTP ${status ?? 'error'}). Check the QR and Windows status.',
+      };
+    }
+    return 'Pairing could not finish. Keep RemoteLink open on Windows and retry with its current QR.';
   }
 
   Future<void> _connectTrusted(
     TrustedPc device, {
     bool automatic = false,
     bool refresh = false,
+    bool preferScreenView = false,
   }) async {
     if (_busy || (_connected && !refresh)) return;
     final generation = ++_connectionGeneration;
     _reconnectTimer?.cancel();
+    setState(() {
+      _busy = true;
+      _connectingSaved = true;
+      _status = 'Looking for ${device.name}…';
+    });
+    _diagnostics.start(device);
+    final network = await ConnectionDiagnosticReport.readNetwork();
+    if (!mounted || generation != _connectionGeneration) return;
     if (!automatic) {
       _autoReconnectEnabled = true;
       _reconnectAttempt = 0;
       _selectedPcId = device.id;
       unawaited(_trustedPcStore.select(device.id));
     }
+    _diagnostics.network = network;
+    _diagnostics.update('refresh', '', device);
     final origin = Uri.tryParse(device.origin);
     if (origin == null || origin.scheme != 'https') {
-      setState(
-        () =>
-            _status = 'Saved PC details are invalid. Forget it and pair again.',
+      _diagnostics.update(
+        'failure',
+        'The saved PC address is invalid.',
+        device,
       );
+      setState(() {
+        _busy = false;
+        _connectingSaved = false;
+        _status = 'Saved PC details are invalid. Open connection diagnostics.';
+      });
       return;
     }
     final previous = _client;
@@ -331,16 +511,39 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       origin,
       hasPrivateCertificate: device.certificatePem != null,
       hasRemoteIdentity: hasRemote,
-      preferScreenView: false,
+      preferScreenView: preferScreenView,
+      onWifi: network.startsWith('Wi-Fi:'),
+      onCellular: network.startsWith('Cellular:'),
     );
     RemoteLinkInputClient? candidate;
     try {
       if (previous != null) await previous.close();
+      if (!mounted || generation != _connectionGeneration) return;
+      if (routes.isEmpty) {
+        if (!mounted || generation != _connectionGeneration) return;
+        _updateDiagnostic(
+          'failure',
+          'Remote identity is missing for the saved PC.',
+        );
+        setState(
+          () => _status =
+              'Connect once on the PC’s Wi-Fi to set up remote access.',
+        );
+        return;
+      }
       Object? lastError;
       for (final route in routes) {
         if (!mounted || generation != _connectionGeneration) return;
         final client = route == ConnectionRoute.remote
-            ? RemoteLinkRemoteClient(device, onStatus: onStatus)
+            ? RemoteLinkRemoteClient(
+                device,
+                onStatus: onStatus,
+                onDiagnostic: (stage, value) {
+                  if (mounted && generation == _connectionGeneration) {
+                    _updateDiagnostic(stage, value);
+                  }
+                },
+              )
             : RemoteLinkLanClient(link, onStatus: onStatus);
         candidate = client;
         try {
@@ -355,6 +558,35 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                 '${device.id}:$nonce',
               ),
             );
+            var upgraded = device.withComputerName(client.pcName);
+            if (!hasRemote && device.certificatePem != null) {
+              try {
+                upgraded = upgraded.withLanVerifiedRemote(
+                  await client.remoteIdentity(),
+                );
+              } catch (_) {
+                // Older companions can still provide local control.
+              }
+            }
+            if (!identical(upgraded, device)) {
+              try {
+                if (!mounted || generation != _connectionGeneration) {
+                  throw StateError('Connection changed.');
+                }
+                final updated = _trustedPcs
+                    .map((d) => d.id == device.id ? upgraded : d)
+                    .toList();
+                await _trustedPcStore.save(updated);
+                if (!mounted || generation != _connectionGeneration) {
+                  throw StateError('Connection changed.');
+                }
+                setState(() => _trustedPcs = updated);
+                device = upgraded;
+                _updateDiagnostic('refresh', '');
+              } catch (_) {
+                // An older companion or a conflicting identity must not break LAN control.
+              }
+            }
             await client.connect();
           }
           if (!mounted || generation != _connectionGeneration) {
@@ -374,6 +606,15 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
             });
             _reconnectAttempt = 0;
             unawaited(_trustedPcStore.select(device.id));
+            if (preferScreenView && !client.supportsScreenShare) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Screen sharing could not connect. PC controls are available.',
+                  ),
+                ),
+              );
+            }
           }
           return;
         } catch (error) {
@@ -388,29 +629,43 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       if (lastError != null) throw lastError;
     } catch (error) {
       if (!mounted || generation != _connectionGeneration) {
-        await (_client ?? candidate)?.close();
+        await candidate?.close();
         return;
       }
       await (_client ?? candidate)?.close();
-      final errorText = error.toString();
-      final unauthorized =
-          error is HttpException && error.message.contains('401');
+      if (!mounted || generation != _connectionGeneration) return;
+      final statusCode = connectionHttpStatus(error);
+      final terminalAuthorizationFailure =
+          statusCode == 401 || statusCode == 403 || statusCode == 423;
+      if (terminalAuthorizationFailure) {
+        _autoReconnectEnabled = false;
+        _reconnectTimer?.cancel();
+      }
       if (mounted) {
         setState(() {
           _client = null;
-          _status = unauthorized
+          _status = statusCode == 401 || statusCode == 403
               ? 'Approval was rejected. Check this phone in Approved Devices on Windows.'
-              : errorText.contains('423')
+              : statusCode == 423
               ? '${device.name} is paused. Resume RemoteLink on Windows and try again.'
-              : 'Could not connect to ${device.name}: $error';
+              : switch (error) {
+                  RemoteConnectFailure.offline => 'PC offline. Keep Windows awake and RemoteLink open, then retry.',
+                  RemoteConnectFailure.relayStarting => 'The backup connection is starting. Retrying automatically. No need to scan again.',
+                  RemoteConnectFailure.noRelay => 'Your PC answered, but the direct connection failed and no relay is available. Use the PC’s Wi-Fi for now.',
+                  RemoteConnectFailure.peerPath => 'The PC answered, but this network could not connect. Try another network.',
+                  _ => 'Could not connect. Check that RemoteLink is open on the PC and retry.',
+                };
         });
       }
-      if (!unauthorized && !errorText.contains('423')) {
+      if (!terminalAuthorizationFailure) {
         _scheduleReconnect(device);
       }
     } finally {
       if (mounted && generation == _connectionGeneration) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          _connectingSaved = false;
+        });
       }
     }
   }
@@ -431,23 +686,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         _trustedPcs.every((saved) => saved.id != device.id)) {
       return;
     }
+    if (immediate) _reconnectTimer?.cancel();
     if (_reconnectTimer?.isActive == true) return;
     if (immediate) _reconnectAttempt = 0;
     final delay = immediate
         ? Duration.zero
         : reconnectDelay(_reconnectAttempt++, Random().nextDouble());
-    if (delay == null) {
-      if (mounted) {
-        setState(
-          () => _status = 'PC unavailable. Open the app again or tap Refresh to retry. Your pairing is saved.',
-        );
-      }
-      return;
-    }
-    final seconds = delay.inSeconds;
-    if (mounted && seconds > 0) {
-      setState(() => _status = 'PC unavailable · retrying in ${seconds}s');
-    }
     _reconnectTimer = Timer(delay, () async {
       _reconnectTimer = null;
       if (!mounted || !_autoReconnectEnabled || _connected) return;
@@ -455,11 +699,15 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         _scheduleReconnect(device);
         return;
       }
-      await _connectTrusted(device, automatic: true);
+      final current = _selectedPc;
+      if (current != null && current.id == device.id) {
+        await _connectTrusted(current, automatic: true);
+      }
     });
   }
 
   Future<void> _forget(TrustedPc device) async {
+    _pauseReconnect();
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -494,8 +742,37 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     }
   }
 
-  Future<void> _disconnect() async {
+  Future<void> _chooseConnectedPc() async {
     if (_busy) return;
+    final selected = await showModalBottomSheet<TrustedPc>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('My PCs')),
+            for (final pc in _trustedPcs)
+              ListTile(
+                leading: const Icon(Icons.laptop_mac_outlined),
+                title: Text(pc.name),
+                trailing: pc.id == _selectedPcId
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(context, pc),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected.id == _selectedPcId) return;
+    await _disconnect();
+    if (mounted) await _connectTrusted(selected);
+  }
+
+  Future<void> _disconnect() async {
+    if (_busy && !_connectingSaved) return;
+    _connectingSaved = false;
     ++_connectionGeneration;
     _autoReconnectEnabled = false;
     _reconnectTimer?.cancel();
@@ -529,20 +806,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     }
   }
 
-  void _sendText() {
-    final value = _textInput.text;
-    if (value.isEmpty) return;
-    if (value.length > 256 || value.runes.any((r) => r < 32 || r == 127)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Use up to 256 characters without line breaks.'),
-        ),
-      );
-      return;
-    }
-    if (_client?.send('text', {'text': value}) == true) _textInput.clear();
-  }
-
   void _openPowerMenu() {
     final client = _client;
     showModalBottomSheet<void>(
@@ -550,6 +813,10 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       showDragHandle: true,
       builder: (context) => PowerMenu(
         client: client,
+        onWake: () {
+          final pc = _selectedPc;
+          if (mounted && pc != null) unawaited(wakePc(this.context, pc.id));
+        },
         onSleepAccepted: () {
           if (!mounted) return;
           setState(() {
@@ -593,8 +860,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     );
   }
 
-  void _openPresentationMode() {
-    if (_client == null) return;
+  Future<void> _openPresentationMode() async {
+    final active = _client;
+    if (active == null) return;
+    if (active.presentationLaser.value) {
+      await active.sendPresentation('pointer-off');
+      if (!mounted || active != _client) return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => PresentationPage(
@@ -624,6 +896,19 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              leading: const Icon(Icons.screen_rotation),
+              title: const Text('Air Mouse'),
+              subtitle: const Text('Move your phone and click with volume buttons'),
+              onTap: () {
+                navigator.pop();
+                final client = _client;
+                if (client == null || !client.connected || !mounted) return;
+                unawaited(Navigator.of(this.context).push<void>(
+                  MaterialPageRoute(builder: (_) => AirMousePage(client: client)),
+                ));
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.tune),
               title: const Text('Pointer sensitivity'),
               subtitle: StatefulBuilder(
@@ -642,10 +927,18 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
             ListTile(
               leading: const Icon(Icons.slideshow),
               title: const Text('Presentation mode'),
-              subtitle: const Text('Slide forward/back and laser pointer'),
+              subtitle: const Text('PowerPoint, PDF and laser pointer'),
               onTap: () {
                 navigator.pop();
                 _openPresentationMode();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.power_settings_new),
+              title: const Text('PC power'),
+              onTap: () {
+                navigator.pop();
+                _openPowerMenu();
               },
             ),
             ListTile(
@@ -671,67 +964,16 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   void _openKeyboard() {
+    final client = _client;
+    if (client == null) return;
     showModalBottomSheet<void>(
       context: context,
-      showDragHandle: true,
       isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: FractionallySizedBox(
-            heightFactor: .55,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _textInput,
-                        decoration: const InputDecoration(
-                          hintText: 'Text to send',
-                        ),
-                        onSubmitted: (_) => _sendText(),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Send text',
-                      onPressed: _sendText,
-                      icon: const Icon(Icons.send),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final key in [
-                      'Enter',
-                      'Backspace',
-                      'Escape',
-                      'Tab',
-                      'Delete',
-                      'ArrowLeft',
-                      'ArrowRight',
-                      'ArrowUp',
-                      'ArrowDown',
-                      'Home',
-                      'End',
-                      'PageUp',
-                      'PageDown',
-                      for (var number = 1; number <= 12; number++) 'F$number',
-                    ])
-                      TextButton(
-                        onPressed: () => _send('key', {'key': key}),
-                        child: Text(key),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+      useSafeArea: true,
+      builder: (context) => KeyboardSheet(
+        draft: _textInput,
+        send: (type, fields) =>
+            mounted && identical(client, _client) && client.send(type, fields),
       ),
     );
   }
@@ -746,21 +988,22 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
               icon: const Icon(Icons.menu),
             )
           : null,
-      title: const Row(
-        children: [
-          Icon(Icons.link, color: Color(0xFF69E5DA)),
-          SizedBox(width: 8),
-          Flexible(child: Text('RemoteLink', overflow: TextOverflow.ellipsis)),
-        ],
-      ),
+      title: const FittedBox(fit: BoxFit.scaleDown, child: Text('RemoteLink')),
       actions: [
+        if (!_connected) const BluetoothButton(),
+        if (!_connected)
+          IconButton(
+            tooltip: 'Connection diagnostics',
+            onPressed: _showConnectionDiagnostics,
+            icon: const Icon(Icons.monitor_heart_outlined),
+          ),
         if (_connected)
           IconButton(
             tooltip: 'Presentation mode',
             onPressed: _openPresentationMode,
             icon: const Icon(Icons.slideshow),
           ),
-        if (_selectedPc != null)
+        if (_selectedPc != null && !_connected)
           IconButton(
             tooltip: 'Refresh connection',
             onPressed: _busy ? null : _refreshConnection,
@@ -774,13 +1017,20 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!_connected)
+            if (!_connected && _status.isNotEmpty)
               ConnectionStatusBanner(
                 status: _status,
                 connected: _connected,
                 busy: _busy,
               ),
-            if (!_connected) const SizedBox(height: 12),
+            if (!_connected &&
+                (_connectingSaved || _reconnectTimer?.isActive == true))
+              TextButton.icon(
+                onPressed: _disconnect,
+                icon: const Icon(Icons.close),
+                label: const Text('Stop connecting'),
+              ),
+            if (!_connected && _status.isNotEmpty) const SizedBox(height: 12),
             if (!_connected) ...[
               Expanded(
                 child: SingleChildScrollView(
@@ -809,45 +1059,56 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                             child: ListTile(
                               leading: const Icon(Icons.computer),
                               title: Text(device.name),
-                              subtitle: const Text(
-                                'Saved securely on this phone',
+                              subtitle: Text(
+                                device.remoteOrigin != null &&
+                                        device.remotePcId != null &&
+                                        device.remotePcKey != null
+                                    ? 'Tap to connect'
+                                    : 'Tap to connect on the PC’s Wi-Fi',
                               ),
                               onTap: _busy
                                   ? null
                                   : () => unawaited(_connectTrusted(device)),
-                              trailing: IconButton(
+                              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                              IconButton(
+                                tooltip: 'Wake PC',
+                                onPressed: () => unawaited(wakePc(context, device.id)),
+                                icon: const Icon(Icons.power_settings_new),
+                              ),
+                              IconButton(
                                 tooltip: 'Forget this PC',
                                 onPressed: _busy
                                     ? null
                                     : () => unawaited(_forget(device)),
                                 icon: const Icon(Icons.delete_outline),
-                              ),
+                              )]),
                             ),
                           ),
                         ),
                         const SizedBox(height: 12),
                       ],
-                      const SizedBox(height: 16),
-                      const Icon(Icons.mouse_outlined, size: 72),
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Your phone. Your PC.',
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 24),
-                      FilledButton.icon(
-                        onPressed: _busy ? null : _scan,
-                        icon: const Icon(Icons.qr_code_scanner),
-                        label: const Text('Scan PC pairing QR'),
-                      ),
-                      TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => setState(() => _manual = !_manual),
-                        child: Text(
-                          _manual ? 'Hide link entry' : 'Enter link manually',
+                      if (!_loadingDevices && _trustedPcs.isEmpty)
+                        FirstPcSetup(onScan: _busy ? null : _scan),
+                      if (_trustedPcs.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : _scan,
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: const Text('Scan a QR for another PC'),
                         ),
-                      ),
+                      if (!_loadingDevices)
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() {
+                                  _pauseReconnect();
+                                  _manual = !_manual;
+                                }),
+                          child: Text(
+                            _manual
+                                ? 'Hide link entry'
+                                : 'Use a pairing link instead',
+                          ),
+                        ),
                       if (_manual) ...[
                         TextField(
                           controller: _linkInput,
@@ -861,14 +1122,9 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                           onPressed: _busy
                               ? null
                               : () => unawaited(_pair(_linkInput.text)),
-                          child: const Text('Connect'),
+                          child: const Text('Pair with this PC'),
                         ),
                       ],
-                      const SizedBox(height: 16),
-                      const Text(
-                        'First pairing requires approval on your awake PC.',
-                        textAlign: TextAlign.center,
-                      ),
                     ],
                   ),
                 ),
@@ -879,10 +1135,24 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                   client: _client!,
                   pcName: _selectedPc?.name ?? 'Paired PC',
                   sensitivity: _sensitivity,
-                  onPower: _openPowerMenu,
+                  onConnectForScreen: _selectedPc?.remotePcKey != null && !_busy
+                      ? () {
+                          final pc = _selectedPc;
+                          if (pc != null) {
+                            unawaited(
+                              _connectTrusted(
+                                pc,
+                                refresh: true,
+                                preferScreenView: true,
+                              ),
+                            );
+                          }
+                        }
+                      : null,
                   onLeftClick: () => _send('click', {'button': 'left'}),
                   onRightClick: () => _send('click', {'button': 'right'}),
                   onKeyboard: _openKeyboard,
+                  onSelectPc: _chooseConnectedPc,
                 ),
               ),
             ],

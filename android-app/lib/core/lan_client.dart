@@ -73,6 +73,18 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   int _connectionInterruptions = 0;
   String _transport = 'Disconnected';
   bool _closed = false;
+  String? pcName;
+
+  static String? computerName(Object? value) {
+    if (value is! String) return null;
+    final name = value.trim();
+    if (name.isEmpty ||
+        name.length > 63 ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(name)) {
+      return null;
+    }
+    return name;
+  }
 
   @override
   bool get connected =>
@@ -190,10 +202,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       }
     }
     if (response.statusCode != 200) {
-      throw HttpException(
-        '$path returned ${response.statusCode}. '
-        '${response.statusCode == 401 ? 'Pairing expired or device revoked.' : 'Check the PC connection details.'}',
-      );
+      throw HttpException('HTTP ${response.statusCode} from RemoteLink.');
     }
     try {
       return jsonDecode(text) as Map<String, dynamic>;
@@ -204,10 +213,30 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
 
   Future<String> pair() async {
     onStatus('Requesting approval from your PC…');
-    final pending = await _post(
-      '/api/v1/pair',
-      body: {'invitation': link.invitation},
-    );
+    final random = Random.secure();
+    final requestId = List<int>.generate(
+      16,
+      (_) => random.nextInt(256),
+    ).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    Map<String, dynamic>? pending;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        pending = await _post(
+          '/api/v1/pair',
+          body: {'invitation': link.invitation, 'requestId': requestId},
+        );
+        break;
+      } on TimeoutException {
+        if (attempt == 1 || _closed) rethrow;
+        onStatus('Pairing response delayed · safely retrying…');
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      } on SocketException {
+        if (attempt == 1 || _closed) rethrow;
+        onStatus('Network interrupted · safely retrying…');
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
+    }
+    if (pending == null) throw StateError('Pairing request did not complete.');
     final confirmation = pending['confirmation'];
     if (confirmation is! String || confirmation.isEmpty) {
       throw const FormatException('PC did not return a confirmation code.');
@@ -239,6 +268,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       bearer: session,
       body: {'name': name, 'publicKey': publicKey},
     );
+    pcName = computerName(response['pcName']);
     final id = response['id'];
     if (id is! String || !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id)) {
       throw const FormatException('PC returned an invalid device identity.');
@@ -264,7 +294,16 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     if (session is! String || session.isEmpty) {
       throw const FormatException('PC did not issue a new session.');
     }
+    pcName = computerName(response['pcName']);
     _session = session;
+  }
+
+  Future<Map<String, dynamic>> remoteIdentity() async {
+    final session = _session;
+    if (session == null || link.trustedCertificatePem == null) {
+      throw StateError('A trusted LAN device session is required.');
+    }
+    return _post('/api/v1/device/remote-identity', bearer: session);
   }
 
   Future<void> connect() async {
@@ -288,6 +327,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       },
       customClient: _http,
     ).timeout(const Duration(seconds: 8));
+    if (_closed) {
+      unawaited(socket.close());
+      throw StateError('Connection cancelled.');
+    }
     _socket = socket;
     _transport = 'WebSocket';
     final ready = Completer<void>();

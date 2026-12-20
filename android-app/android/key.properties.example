@@ -1,6 +1,5 @@
-# Copy to android/key.properties and fill from protected CI secrets.
-# Never commit key.properties or the keystore.
-storeFile=/absolute/path/to/remotelink-upload.jks
-storePassword=REPLACE_WITH_SECRET
-keyAlias=remotelink
-keyPassword=REPLACE_WITH_SECRET
+# Copy to key.properties and replace every value locally. Never commit secrets.
+storePassword=REPLACE_LOCALLY
+keyPassword=REPLACE_LOCALLY
+keyAlias=remotelink-upload
+storeFile=../upload-keystore.jks

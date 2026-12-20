@@ -11,7 +11,7 @@ void main() {
 
   test('parses the Windows HTTPS invitation link', () {
     final link = PairingLink.parse(
-      'https://192.168.1.3:5078/#pair=$invitation&ca=$publicCa',
+      'https://192.168.1.3:5078/#pair=$invitation&v=1&ca=$publicCa',
     );
 
     expect(link.origin.toString(), 'https://192.168.1.3:5078');
@@ -74,6 +74,21 @@ void main() {
     expect(
       () =>
           PairingLink.parse('https://user@192.168.1.3:5078/#pair=$invitation'),
+      throwsFormatException,
+    );
+  });
+
+  test('accepts legacy QR format and rejects unknown explicit versions', () {
+    expect(
+      PairingLink.parse(
+        'https://192.168.1.3:5078/#pair=$invitation&ca=$publicCa',
+      ).invitation,
+      invitation,
+    );
+    expect(
+      () => PairingLink.parse(
+        'https://192.168.1.3:5078/#pair=$invitation&v=2&ca=$publicCa',
+      ),
       throwsFormatException,
     );
   });

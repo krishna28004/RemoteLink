@@ -47,13 +47,22 @@ android {
 
     buildTypes {
         release {
-            // CI injects android/key.properties from protected secrets. Without
-            // it, local release builds remain debug-signed and must not ship.
-            signingConfig = if (keystorePropertiesFile.exists())
-                signingConfigs.getByName("release")
-            else
-                signingConfigs.getByName("debug")
+            // Never silently sign a release variant with the development key.
+            // Release builds without an upload key must fail, not look releasable.
+            signingConfig = signingConfigs.findByName("release")
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isReleaseBuild = allTasks.any { task ->
+        task.project == project && task.name.contains("Release", ignoreCase = true)
+    }
+    if (isReleaseBuild && !keystorePropertiesFile.exists()) {
+        throw GradleException(
+            "Android release signing is not configured. Add the ignored android/key.properties and upload keystore. " +
+                "Use a debug build for local previews."
+        )
     }
 }
 

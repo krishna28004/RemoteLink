@@ -19,10 +19,7 @@ endpoint. The app pins that CA for the paired address and continues validating
 the certificate chain and address. Permanent credentials are not embedded in
 the QR.
 
-**Current scope:** saved-PC reconnect uses the paired HTTPS address. The app is
-not yet integrated with production PC presence or remote session routing, so
-this build does not provide mobile-data or different-network access. The PC
-must be awake and the Windows companion running.
+**Current scope:** on the same network, the app can reconnect using the paired HTTPS address. For mobile data, an eligible saved pairing also needs verified PC identity and signaling details from Windows. The PC must be awake with RemoteLink running. Direct internet connections depend on the network. See [project status](../docs/PROJECT_STATUS.md) for relay and streaming verification.
 
 ## Build and check
 
@@ -30,9 +27,7 @@ must be awake and the Windows companion running.
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --split-per-abi
+flutter build apk --debug --split-per-abi --target-platform android-arm64
 ```
 
-Use `build\app\outputs\flutter-apk\app-arm64-v8a-release.apk` for most modern
-Android phones. This development build is signed with the local Android debug
-key; a public release needs a managed release key and installer/update path.
+Use `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk` on an ARM64 phone. An existing preview must have the same signing identity to upgrade in place. Release builds require a publisher key and follow the [release procedure](../docs/RELEASE.md).

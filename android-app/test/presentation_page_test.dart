@@ -5,6 +5,130 @@ import 'package:material_ui/material_ui.dart';
 import 'package:remotelink_android/features/control/presentation_page.dart';
 
 void main() {
+  testWidgets(
+    'slide controls stay above the pad when switching laser and PDF',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PresentationPage(
+            pcName: 'Studio PC',
+            sendAction: (_) async => true,
+            sendLaserPosition: (_, _) {},
+          ),
+        ),
+      );
+      final next = find.widgetWithText(FilledButton, 'Next');
+      final before = tester.getRect(next);
+      expect(
+        before.width,
+        greaterThan(
+          tester.getSize(find.widgetWithText(FilledButton, 'Previous')).width,
+        ),
+      );
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(next), before);
+      expect(
+        tester.getTopLeft(find.text('Touch and drag to aim on the slide')).dy,
+        greaterThan(before.bottom),
+      );
+      expect(
+        tester.getBottomLeft(find.text('End slide show')).dy,
+        lessThan(568),
+      );
+      await tester.tap(find.text('PDF'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(next), before);
+      expect(
+        tester.getTopLeft(find.text('Pinch to zoom')).dy,
+        greaterThan(before.bottom),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'leaving PDF while enabling the pointer releases it after acknowledgement',
+    (tester) async {
+      final actions = <String>[];
+      final enabled = Completer<bool>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PresentationPage(
+            pcName: 'Office PC',
+            sendAction: (action) {
+              actions.add(action);
+              return action == 'pointer-on'
+                  ? enabled.future
+                  : Future.value(true);
+            },
+            sendLaserPosition: (_, _) {},
+          ),
+        ),
+      );
+      await tester.tap(find.text('PDF'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpWidget(const SizedBox());
+      enabled.complete(true);
+      await tester.pump();
+      expect(actions, ['pointer-on', 'pointer-off']);
+    },
+  );
+
+  testWidgets('PDF navigation, pinch and pointer stay separate from slides', (
+    tester,
+  ) async {
+    final actions = <String>[];
+    final positions = <(int, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PresentationPage(
+          pcName: 'Office PC',
+          sendAction: (action) async {
+            actions.add(action);
+            return true;
+          },
+          sendLaserPosition: (x, y) => positions.add((x, y)),
+        ),
+      ),
+    );
+    await tester.tap(find.text('PDF'));
+    await tester.pumpAndSettle();
+    expect(find.text('Start slide show'), findsNothing);
+    for (final label in ['Next', 'Previous']) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+    final center = tester.getCenter(find.text('Pinch to zoom'));
+    final left = await tester.startGesture(center - const Offset(40, 0));
+    final right = await tester.startGesture(center + const Offset(40, 0));
+    await right.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await right.moveBy(const Offset(-30, 0));
+    await tester.pump();
+    await left.up();
+    await right.up();
+    expect(positions, isEmpty);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pump();
+    await tester.tapAt(center);
+    await tester.pump();
+    expect(positions, [(500, 500)]);
+    await tester.tap(find.text('Slides'));
+    await tester.pumpAndSettle();
+    expect(actions, [
+      'pdf-next',
+      'pdf-previous',
+      'pdf-zoom-in',
+      'pdf-zoom-out',
+      'pointer-on',
+      'pointer-off',
+    ]);
+    expect(find.text('Start slide show'), findsOneWidget);
+  });
+
   testWidgets('presentation sends each tap once and waits for the PC reply', (
     tester,
   ) async {

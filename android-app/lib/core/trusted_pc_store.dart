@@ -27,6 +27,95 @@ class TrustedPc {
   final String? remotePcKey;
   final String? phonePublicKey;
 
+  TrustedPc withComputerName(String? value) {
+    if (value == null || value == name || name != Uri.tryParse(origin)?.host) {
+      return this;
+    }
+    return TrustedPc.fromJson({...toJson(), 'name': value});
+  }
+
+  /// Applies public remote metadata only to a certificate-pinned LAN record.
+  /// Existing remote identity fields must match; conflicts require review.
+  TrustedPc withLanVerifiedRemote(Map<String, dynamic> data) {
+    final origin = data['origin'];
+    final pcId = data['pcId'];
+    final key = data['publicKey'];
+    if (certificatePem == null ||
+        data['version'] != 1 ||
+        origin is! String ||
+        pcId is! String ||
+        key is! String) {
+      throw const FormatException('Remote identity is unavailable.');
+    }
+    final uri = Uri.tryParse(origin);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(pcId)) {
+      throw const FormatException('Remote identity is invalid.');
+    }
+    final bytes = base64Decode(key);
+    const prefix = [
+      0x30,
+      0x59,
+      0x30,
+      0x13,
+      0x06,
+      0x07,
+      0x2a,
+      0x86,
+      0x48,
+      0xce,
+      0x3d,
+      0x02,
+      0x01,
+      0x06,
+      0x08,
+      0x2a,
+      0x86,
+      0x48,
+      0xce,
+      0x3d,
+      0x03,
+      0x01,
+      0x07,
+      0x03,
+      0x42,
+      0x00,
+      0x04,
+    ];
+    if (bytes.length != 91 ||
+        !List.generate(
+          prefix.length,
+          (i) => bytes[i] == prefix[i],
+        ).every((v) => v)) {
+      throw const FormatException('Remote PC key is invalid.');
+    }
+    if ((remoteOrigin != null && remoteOrigin != origin) ||
+        (remotePcId != null &&
+            remotePcId!.toLowerCase() != pcId.toLowerCase()) ||
+        (remotePcKey != null && remotePcKey != key)) {
+      throw const FormatException(
+        'Remote identity conflicts with saved trust.',
+      );
+    }
+    return TrustedPc(
+      id: id,
+      name: name,
+      origin: this.origin,
+      certificatePem: certificatePem,
+      privateScalarHex: privateScalarHex,
+      phonePublicKey: phonePublicKey,
+      remoteOrigin: origin,
+      remotePcId: pcId,
+      remotePcKey: key,
+    );
+  }
+
   /// Older records may not have persisted [phonePublicKey]. Recover it from
   /// the saved private scalar so the phone can still authenticate remotely.
   String get effectivePhonePublicKey {
@@ -76,29 +165,33 @@ class TrustedPcStore {
   static const _lastSelectedKey = 'last_selected_pc_v1';
   final FlutterSecureStorage _storage;
 
-  Future<List<TrustedPc>> load() async {
+  Future<(List<TrustedPc>, List<Object?>)> _read() async {
     final data = await _storage.read(key: _key);
-    if (data == null || data.isEmpty) return [];
-    try {
-      final decoded = jsonDecode(data);
-      if (decoded is! List) throw const FormatException();
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map(TrustedPc.fromJson)
-          .toList(growable: false);
-    } on FormatException {
-      await _storage.delete(key: _key);
-      return [];
-    } on TypeError {
-      await _storage.delete(key: _key);
-      return [];
+    if (data == null || data.isEmpty) return (<TrustedPc>[], <Object?>[]);
+    final decoded = jsonDecode(data);
+    if (decoded is! List) throw const FormatException();
+    final available = <TrustedPc>[];
+    final unreadable = <Object?>[];
+    for (final entry in decoded) {
+      try {
+        available.add(TrustedPc.fromJson(entry as Map<String, dynamic>));
+      } on TypeError {
+        unreadable.add(entry);
+      }
     }
+    return (available, unreadable);
   }
 
-  Future<void> save(List<TrustedPc> devices) => _storage.write(
-    key: _key,
-    value: jsonEncode(devices.map((d) => d.toJson()).toList()),
-  );
+  Future<List<TrustedPc>> load() async => (await _read()).$1;
+
+  Future<void> save(List<TrustedPc> devices) async {
+    // Never overwrite an unreadable store or discard recoverable records.
+    final unreadable = (await _read()).$2;
+    await _storage.write(
+      key: _key,
+      value: jsonEncode([...devices.map((d) => d.toJson()), ...unreadable]),
+    );
+  }
 
   Future<String?> lastSelectedId() => _storage.read(key: _lastSelectedKey);
 
