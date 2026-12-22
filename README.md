@@ -1,45 +1,88 @@
 # RemoteLink
 
-RemoteLink lets an approved Android phone control a Windows PC. The Android client is Flutter/Dart; the Windows tray and companion are C#/.NET. Pairing requires approval on Windows.
+RemoteLink turns an Android phone into a wireless controller for a Windows PC. The project includes a Flutter Android app, a Windows tray companion, and a .NET signaling service.
 
-RemoteLink is pre-release. Start with the [documentation index](docs/README.md). Developers should read [CONTRIBUTING.md](CONTRIBUTING.md); vulnerabilities should follow the private process in [SECURITY.md](SECURITY.md).
+> **Pre-release:** Local control has been used successfully. Cross-network reliability depends on the network and relay configuration. Desktop streaming and some controls remain in preview. Public signed installers and a Google Play release are not available yet.
 
-## What works today
+## Features
 
-- **Presentation mode (experimental):** previous/next slide, start/end show, and laser controls use the existing authenticated connection and Microsoft PowerPoint desktop. The repair is undergoing integration testing; an app menu alone does not prove working slide control. See [usage and validation](docs/PRESENTATION_MODE_REPAIR.md).
-- The user has confirmed that the installed Flutter app controls the PC over mobile data while Windows is on Wi-Fi, using the temporary Cloudflare Quick Tunnel. Pointer movement was reported as smooth.
-- Same-network HTTPS/WSS control and authenticated HTTPS fallback remain available.
-- The Windows companion validates mouse and keyboard input through its approved-device session.
-- The Sleep PC action is implemented in the authenticated local control path and the authenticated WebRTC receiver. The remote path still needs a real-session sleep/resume test.
-- A live desktop-view request and WebRTC video receive path are implemented for RemoteLink WebRTC sessions. Windows requires an explicit local share action and the system screen/window picker. This is build-verified, not yet physically verified, and does not work over the LAN/Quick Tunnel WebSocket-only controller.
-- Wake-on-LAN is disabled until a supported path is configured. Windows sign-in stays on the PC.
+- **Touchpad** with pointer movement, clicks, scrolling, and pinch-to-zoom
+- **Keyboard** with text entry, modifiers, and navigation keys
+- **Presentation mode** for PowerPoint slides and PDF navigation, with a laser pointer
+- **Air Mouse** using phone motion and volume buttons for clicks
+- **Bluetooth mouse** mode on compatible Android phones and Windows PCs
+- **Saved PCs** and Windows-approved pairing
+- **Optional desktop streaming** with Windows-side consent
+- **Sleep PC** and an experimental local Wake-on-LAN option for compatible hardware
 
-The mobile-data observation verifies the temporary HTTPS/WebSocket tunnel route, not direct WebRTC or TURN. The Quick Tunnel address changes when restarted and is not a permanent RemoteLink service.
+Bluetooth HID requires a compatible phone and Bluetooth pairing. Wake-on-LAN depends on the PC's network adapter, firmware, and local network. Remote WebRTC connections may fail on restrictive networks until a working TURN relay is configured and tested.
 
-## First-time mobile-data pilot
+## Get started
 
-Open the `setup` folder. Install `RemoteLink Android.apk` over the current phone app, then double-click `Start RemoteLink.cmd` on Windows. Keep its window open, scan the tray's QR, and approve the phone. The short instructions are in `setup/READ ME.txt`. A first-time Windows PC needs the Cloudflare Tunnel connector and the .NET 10 SDK. This development pilot uses direct STUN-only WebRTC, with no TURN relay. Follow the [first-time setup guide](docs/FIRST_TIME_SETUP.md) for details.
+For a supplied preview, follow the [first-time setup guide](docs/FIRST_TIME_SETUP.md).
 
-For same-Wi-Fi control, Cloudflare is not needed. Start the Windows tray, select **Pair Device**, scan its QR in RemoteLink on Android, and approve the matching request on Windows.
+1. Start RemoteLink on Windows and choose **Pair Device** from the tray menu.
+2. Put the phone on the PC's home network for first pairing. Ethernet and Wi-Fi can share the same router.
+3. Scan the Windows pairing QR in the Android app and approve the matching code on Windows.
+4. Open the saved PC in **My PCs** for later sessions.
 
-## What a deployable product still needs
+Both devices must be online for remote access. Keep the Windows PC awake and signed in. If remote access is unavailable, check [support and troubleshooting](docs/SUPPORT.md).
 
-Ordinary users should install a signed Windows package and Android app, then scan and approve one QR. They should not install SDKs, use PowerShell, or create cloud accounts. RemoteLink does not yet provide that Windows installer, a stable hosted signaling service, or TURN. Those are publisher/deployment tasks; the temporary Quick Tunnel should not be presented as an always-on service.
+## Build from source
 
-See the [network audit](REMOTELINK_NETWORK_AUDIT.md), [test matrix](TEST_MATRIX.md), [development roadmap](NEXT_DEVELOPMENT_ROADMAP.md), [sleep/screen-share plan](docs/POWER_AND_SCREENSHARE_PLAN.md), and [screen-share/setup status](docs/SCREEN_SHARING_AND_SETUP_STATUS.md) for current limits and next work.
+### Windows
 
-## Developer commands
-
-Build the Windows tray package with the installed .NET 10 SDK:
-
-```powershell
-.\scripts\Build-Tray.ps1 -Output artifacts\tray
-```
-
-Build architecture-specific Android validation APKs from `android-app`:
+Install the .NET 10 SDK and run the following from the repository root.
 
 ```powershell
-flutter build apk --release --split-per-abi
+git clone https://github.com/krishna28004/RemoteLink.git
+cd RemoteLink
+.\scripts\Build-Tray.ps1
+& ".\artifacts\tray\Open RemoteLink.vbs"
 ```
 
-The current release build uses the development signing key and is not ready for public distribution. The generated APK is ignored by Git.
+The tray launcher starts the development build. The package is unsigned and intended for testing.
+
+### Android
+
+Install a compatible Flutter SDK and Android SDK. Run `flutter doctor` to check the toolchain, then from the repository root run
+
+```powershell
+cd android-app
+flutter pub get
+flutter build apk --debug --split-per-abi --target-platform android-arm64
+```
+
+The ARM64 preview is at `android-app/build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`. It is debug-signed. Install it only on a compatible test phone. Updating an existing installation requires the same application ID and signing certificate.
+
+## How it connects
+
+Local control uses an authenticated connection to the Windows companion. Remote control uses the signaling service to establish a WebRTC session. A deployed TURN server can relay traffic when a direct path is unavailable. The Windows user approves pairing and chooses whether to share the screen.
+
+## Repository map
+
+| Path | Purpose |
+| --- | --- |
+| `android-app/` | Flutter Android controller |
+| `windows-tray/` | Windows tray app and remote receiver |
+| `windows-companion/` | Local control service and Windows input handling |
+| `remote-signaling/` | Signaling and device registry service |
+| `infra/remote/` | Example TURN configuration |
+| `scripts/` | Development, build, and validation scripts |
+| `tests/` | Protocol, pairing, and WebRTC checks |
+| `docs/` | Setup, architecture, and support documentation |
+
+## Development
+
+- [System architecture](docs/SYSTEM_ARCHITECTURE.md)
+- [First-time setup](docs/FIRST_TIME_SETUP.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security reporting](SECURITY.md)
+
+Run Flutter tests from `android-app` with `flutter test`. Run the Windows input checks from the repository root with
+
+```powershell
+dotnet run --project tests/ProtocolChecks -c Release
+```
+
+Report security issues privately as described in [SECURITY.md](SECURITY.md). No license has been selected for this project.
