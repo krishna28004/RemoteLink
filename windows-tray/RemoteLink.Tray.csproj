@@ -8,7 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <Content Include="../third-party/QRCoder-LICENSE.txt" Link="licenses/QRCoder-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../windows-companion/Pairing.cs" Link="Shared/Pairing.cs" />
