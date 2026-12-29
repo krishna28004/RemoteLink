@@ -44,4 +44,33 @@ void main() {
     await tester.pump();
     expect(find.text('F12'), findsOneWidget);
   });
+  testWidgets('controls remain reachable on a compact phone', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: MediaQuery(
+            data: const MediaQueryData(
+              viewInsets: EdgeInsets.only(bottom: 280),
+            ),
+            child: KeyboardSheet(draft: draft, send: (_, _) => true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Keyboard'), findsOneWidget);
+    expect(find.byTooltip('Send text').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('More keys'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('F12'));
+    await tester.pump();
+    expect(find.text('F12').hitTestable(), findsOneWidget);
+  });
 }

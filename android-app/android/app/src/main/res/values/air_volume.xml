@@ -1,0 +1,3 @@
+<resources>
+  <string name="air_volume_description">While Air Mouse is running, RemoteLink uses volume keys for PC clicks and scrolling, including when the screen is off. Other keys pass through. No screen content or key history is collected.</string>
+</resources>

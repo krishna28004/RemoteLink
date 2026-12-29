@@ -1,11 +1,10 @@
 package io.github.krishna28004.remotelink_android;
 
 import android.app.*;
+import android.content.Context;
 import android.content.Intent;
 import android.hardware.*;
-import android.media.VolumeProvider;
-import android.media.session.MediaSession;
-import android.media.session.PlaybackState;
+import android.view.KeyEvent;
 import android.os.*;
 import android.view.WindowManager;
 import io.flutter.plugin.common.EventChannel;
@@ -16,11 +15,20 @@ import java.util.Map;
 public final class AirMouseService extends Service implements SensorEventListener {
     private static EventChannel.EventSink sink;
     private static volatile boolean running;
-    private static long lastClick;
+    private final VolumePress buttons = new VolumePress();
+    private static AirMouseService current;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private SensorManager sensors;
     private PowerManager.WakeLock wakeLock;
-    private MediaSession media;
+    private final Runnable repeat = new Runnable() {
+        @Override public void run() {
+            if (!running || current != AirMouseService.this) return;
+            int step = buttons.tick(SystemClock.uptimeMillis());
+            if (step == 0) return;
+            emit("scroll", step);
+            main.postDelayed(this, 105);
+        }
+    };
     private final AirMouseMotion motion = new AirMouseMotion();
     private final Runnable expire = () -> stopSelf();
     static void setSink(EventChannel.EventSink value) {
@@ -28,6 +36,15 @@ public final class AirMouseService extends Service implements SensorEventListene
         if (value != null) emit("status", running ? "running" : "stopped");
     }
     static boolean isRunning() { return running; }
+    static float sensitivity(Context context) {
+        return context.getSharedPreferences("air_mouse", Context.MODE_PRIVATE).getFloat("sensitivity", 1f);
+    }
+    static void setSensitivity(Context context, float value) {
+        if (!Float.isFinite(value)) return;
+        value = Math.max(.6f, Math.min(1.8f, value));
+        context.getSharedPreferences("air_mouse", Context.MODE_PRIVATE).edit().putFloat("sensitivity", value).apply();
+        if (current != null) current.motion.setSensitivity(value);
+    }
     static boolean hasGyroscope(android.content.Context context) {
         return context.getSystemService(SensorManager.class).getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
     }
@@ -37,12 +54,27 @@ public final class AirMouseService extends Service implements SensorEventListene
         event.put("type", type); event.put("value", value);
         sink.success(event);
     }
-    static void click(String button) {
-        main.post(() -> {
-            if (!running || SystemClock.elapsedRealtime() - lastClick < 200) return;
-            lastClick = SystemClock.elapsedRealtime();
-            emit("click", button);
-        });
+    static void cancelVolume() {
+        if (current == null) return;
+        current.buttons.cancel();
+        main.removeCallbacks(current.repeat);
+    }
+    static boolean volume(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (!running || current == null || sink == null ||
+            (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)) return false;
+        int direction = code == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1;
+        if (event.isCanceled()) cancelVolume();
+        else if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 &&
+                 current.buttons.down(direction, event.getEventTime())) {
+            main.removeCallbacks(current.repeat);
+            main.postAtTime(current.repeat, event.getEventTime() + 450);
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            String result = current.buttons.release(direction, event.getEventTime());
+            if ("up".equals(result) || "down".equals(result)) emit("scroll", direction);
+            else if (result != null) emit("click", result);
+        }
+        return true;
     }
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -65,7 +97,7 @@ public final class AirMouseService extends Service implements SensorEventListene
                 new Notification.Builder(this, channel) : new Notification.Builder(this);
             startForeground(4711, builder.setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setContentTitle("RemoteLink Air Mouse")
-                .setContentText("Volume up: left click · Volume down: right click")
+                .setContentText("Tap +/− to click · Hold to scroll")
                 .setContentIntent(open).setOngoing(true)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).build());
             sensors = getSystemService(SensorManager.class);
@@ -76,17 +108,10 @@ public final class AirMouseService extends Service implements SensorEventListene
             wakeLock = getSystemService(PowerManager.class).newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK, "RemoteLink:AirMouse");
             wakeLock.acquire(2 * 60 * 60 * 1000L);
-            media = new MediaSession(this, "RemoteLink Air Mouse");
-            media.setPlaybackToRemote(new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
-                @Override public void onAdjustVolume(int direction) {
-                    if (direction > 0) click("left");
-                    if (direction < 0) click("right");
-                }
-            });
-            media.setPlaybackState(new PlaybackState.Builder()
-                .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build());
-            media.setActive(true);
+            motion.setSensitivity(sensitivity(this));
             running = true;
+            current = this;
+            AirVolumeService.update();
             main.postDelayed(expire, 2 * 60 * 60 * 1000L);
             emit("status", "running");
         } catch (RuntimeException failure) {
@@ -107,10 +132,13 @@ public final class AirMouseService extends Service implements SensorEventListene
     }
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     @Override public void onDestroy() {
+        cancelVolume();
         running = false;
+        AirVolumeService.update();
+        if (current == this) current = null;
         main.removeCallbacks(expire);
         if (sensors != null) sensors.unregisterListener(this);
-        if (media != null) { media.setActive(false); media.release(); media = null; }
+
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         emit("status", "stopped");
         stopForeground(true);

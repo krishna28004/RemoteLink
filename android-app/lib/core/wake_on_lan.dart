@@ -20,10 +20,12 @@ class WakeOnLan {
     ]);
   }
 
-  static Future<void> wake(String mac) async {
+  static Future<void> wake(String mac, {required bool Function() allowed}) async {
+    if (!allowed()) return;
     final data = packet(mac);
     final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
     try {
+      if (!allowed()) return;
       socket.broadcastEnabled = true;
       if (socket.send(data, InternetAddress('255.255.255.255'), 9) != data.length) {
         throw const SocketException('Could not send wake packet.');

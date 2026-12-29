@@ -10,6 +10,7 @@ import 'core/connection_diagnostics.dart';
 import 'core/bluetooth.dart';
 import 'core/device_identity.dart';
 import 'core/connection_policy.dart';
+import 'core/active_controls.dart';
 import 'core/lan_client.dart';
 import 'core/pairing_link.dart';
 import 'core/remote_webrtc_client.dart';
@@ -71,7 +72,16 @@ class RemoteLinkApp extends StatelessWidget {
 }
 
 class RemoteLinkHome extends StatefulWidget {
-  const RemoteLinkHome({super.key});
+  const RemoteLinkHome({
+    super.key,
+    this.createLanClient = RemoteLinkLanClient.new,
+  });
+
+  final RemoteLinkLanClient Function(
+    PairingLink, {
+    required void Function(String) onStatus,
+  })
+  createLanClient;
 
   @override
   State<RemoteLinkHome> createState() => _RemoteLinkHomeState();
@@ -85,12 +95,137 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   RemoteLinkInputClient? _client;
   List<TrustedPc> _trustedPcs = [];
   String _status = '';
-  bool _connected = false;
+  // Dashboard visibility grants no authority. Only an accepted live session
+  // can supply controls. An in-flight candidate is never exposed to widgets.
+  bool _dashboard = false;
+  bool _recovering = false;
+  ActiveControls? _accepted;
+  ActiveControls? get _active =>
+      _accepted?.belongsTo(_client) == true && _accepted!.connected
+      ? _accepted
+      : null;
+  bool get _connected => _active != null;
+
+  void _clearControls() {
+    if (_accepted == null) return;
+    _accepted?.retire();
+    _accepted = null;
+    _textInput.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    // Retire session-bound sheets (including nested dialogs) and full-screen
+    // routes. The home route stays mounted, including local preferences.
+    final home = ModalRoute.of(context);
+    if (home != null && !home.isCurrent) {
+      Navigator.of(context).popUntil((route) => route == home || route.isFirst);
+    }
+  }
+
+  void _accept(RemoteLinkInputClient client, TrustedPc? pc, int generation) {
+    if (generation != _connectionGeneration ||
+        !identical(_client, client) ||
+        !client.connected) {
+      return;
+    }
+    _accepted = ActiveControls(client);
+    _dashboard = true;
+    _recovering = false;
+    final events = client as ControlEvents;
+    events.onLinkEvent = (event) {
+      if (!mounted ||
+          generation != _connectionGeneration ||
+          !identical(_client, client)) {
+        return;
+      }
+      if (event == LinkEvent.restored && _recovering && client.connected) {
+        setState(() {
+          _accepted = ActiveControls(client);
+          _recovering = false;
+          _status = 'Connected';
+        });
+        return;
+      }
+      if (event == LinkEvent.restored) return;
+      _clearControls();
+      if (event == LinkEvent.suspended) {
+        setState(() {
+          _recovering = true;
+          _status = 'Connection interrupted. Restoring the secure link…';
+        });
+        return;
+      }
+      ++_connectionGeneration;
+      _client = null;
+      _busy = _connectingSaved = _recovering = false;
+      unawaited(client.close());
+      if (pc != null) _scheduleReconnect(pc);
+      setState(() => _status = 'Connection lost. Check that your PC is awake.');
+    };
+  }
+
+  void _continueOffline() {
+    if (_busy && !_connectingSaved) return;
+    _linkInput.clear();
+    _manual = false;
+    _dashboard = true;
+    unawaited(_disconnect());
+  }
+
+  void _manageConnections() {
+    if (_connected || _busy || _recovering) return;
+    _pauseReconnect();
+    setState(() {
+      _dashboard = false;
+      _status = '';
+    });
+  }
+
   bool _busy = false;
   bool _connectingSaved = false;
   bool _manual = false;
   bool _loadingDevices = true;
   bool _autoReconnectEnabled = true;
+  bool _bluetoothOpen = false;
+
+  Future<void> _openBluetooth({bool automatic = false}) async {
+    if (_bluetoothOpen || (_busy && !_connectingSaved)) return;
+    _bluetoothOpen = true;
+    _pauseReconnect();
+    _networkTimer?.cancel();
+    try {
+      if (_client != null || _connectingSaved || _connected) {
+        await _disconnect();
+      }
+      if (mounted && _foreground) {
+        await BluetoothButton.open(context, automatic: automatic);
+      }
+    } finally {
+      _bluetoothOpen = false;
+    }
+  }
+
+  Future<void> _offline(int generation) async {
+    if (_dashboard || !_autoReconnectEnabled) return;
+    final available = await BluetoothButton.available();
+    if (!mounted ||
+        !_foreground ||
+        generation != _connectionGeneration ||
+        !_autoReconnectEnabled ||
+        _bluetoothOpen ||
+        _connected ||
+        _busy ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (available) {
+      await _openBluetooth(automatic: true);
+    } else {
+      setState(
+        () => _status =
+            'Offline · Use Bluetooth mouse below, or connect to Wi-Fi.',
+      );
+    }
+  }
+
   bool _foreground = true;
   String? _selectedPcId;
   Timer? _reconnectTimer;
@@ -164,11 +299,28 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     final generation = _connectionGeneration;
     _networkTimer = Timer(const Duration(milliseconds: 650), () async {
       final network = await ConnectionDiagnosticReport.readNetwork();
+      if (!mounted || generation != _connectionGeneration) return;
       final pc = _selectedPc;
-      if (!mounted ||
-          !_foreground ||
+      if (network == 'No active network' &&
+          (_accepted != null || _recovering)) {
+        final previous = _client;
+        ++_connectionGeneration;
+        _clearControls();
+        _reconnectTimer?.cancel();
+        setState(() {
+          _client = null;
+          _recovering = _connectingSaved = _busy = false;
+          _status = 'No network. Connect to Wi-Fi or use Bluetooth mouse.';
+        });
+        await previous?.close();
+        return;
+      }
+      if (network == 'No active network' && !_connected && !_busy) {
+        await _offline(generation);
+        return;
+      }
+      if (!_foreground ||
           !_autoReconnectEnabled ||
-          generation != _connectionGeneration ||
           pc == null ||
           (_busy && !_connectingSaved)) {
         return;
@@ -191,11 +343,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         setState(() {
           _busy = false;
           _connectingSaved = false;
-          _connected = false;
+          _recovering = false;
         });
         if (!_foreground || !_autoReconnectEnabled) return;
       }
-      if (_busy || (!leaveLan && _connected && _client?.connected == true)) {
+      if (_recovering ||
+          _busy ||
+          (!leaveLan && _connected && _client?.connected == true)) {
         return;
       }
       await _connectTrusted(pc, automatic: true, refresh: true);
@@ -221,7 +375,13 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           _loadingDevices = false;
         });
         final selected = devices.where((device) => device.id == selectedId);
-        if (selected.isNotEmpty) {
+        if (selected.isEmpty) {
+          final generation = _connectionGeneration;
+          if (await ConnectionDiagnosticReport.readNetwork() ==
+              'No active network') {
+            await _offline(generation);
+          }
+        } else {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && _autoReconnectEnabled) {
               unawaited(_connectTrusted(selected.first, automatic: true));
@@ -260,7 +420,11 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     if (selected.isNotEmpty &&
         !_busy &&
         (!_connected || _client?.connected != true)) {
-      if (_connected && mounted) setState(() => _connected = false);
+      if (_recovering) return;
+      if (_accepted != null) {
+        _clearControls();
+        setState(() => _status = 'Connection interrupted.');
+      }
       _scheduleReconnect(selected.first, immediate: true);
     }
   }
@@ -272,6 +436,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     _networkChannel.setMethodCallHandler(null);
     _networkTimer?.cancel();
     _reconnectTimer?.cancel();
+    _accepted?.retire();
     _linkInput.dispose();
     _textInput.dispose();
     _diagnostics.report.dispose();
@@ -289,6 +454,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
 
   void _pauseReconnect() {
     _autoReconnectEnabled = false;
+    _networkTimer?.cancel();
     _reconnectTimer?.cancel();
   }
 
@@ -312,16 +478,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       link,
       onStatus: (message) {
         if (!mounted || generation != _connectionGeneration) return;
-        final disconnected = _looksDisconnected(message);
-        setState(() {
-          if (disconnected) _connected = false;
-          _status = disconnected && _autoReconnectEnabled
-              ? 'Connection interrupted · reconnecting automatically'
-              : message;
-        });
-        if (disconnected && pairedDevice != null) {
-          _scheduleReconnect(pairedDevice);
-        }
+        setState(() => _status = message);
       },
     );
     _client = client;
@@ -379,7 +536,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       }
       if (mounted && generation == _connectionGeneration) {
         setState(() {
-          _connected = true;
+          _accept(client, pairedDevice, generation);
           _status = remembered
               ? 'Connected to ${client.pcName ?? link.origin.host}.'
               : 'Connected for this session. Pair this phone again to save it.';
@@ -440,7 +597,12 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     bool preferScreenView = false,
   }) async {
     if (_busy || (_connected && !refresh)) return;
+    final previous = _client;
+    _clearControls();
+    _recovering = false;
+    _client = null;
     final generation = ++_connectionGeneration;
+    final closing = previous?.close();
     _reconnectTimer?.cancel();
     setState(() {
       _busy = true;
@@ -455,6 +617,15 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       _reconnectAttempt = 0;
       _selectedPcId = device.id;
       unawaited(_trustedPcStore.select(device.id));
+    }
+    if (network == 'No active network' && !_connected) {
+      setState(() {
+        _busy = false;
+        _connectingSaved = false;
+        _status = 'Offline · Choose Bluetooth mouse or connect to Wi-Fi.';
+      });
+      if (automatic) await _offline(generation);
+      return;
     }
     _diagnostics.network = network;
     _diagnostics.update('refresh', '', device);
@@ -472,10 +643,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       });
       return;
     }
-    final previous = _client;
     setState(() {
-      _client = null;
-      _connected = false;
       _busy = true;
       _status = 'Signing in to ${device.name}…';
     });
@@ -493,14 +661,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           ..showSnackBar(SnackBar(content: Text(message)));
         return;
       }
-      final disconnected = _looksDisconnected(message);
-      setState(() {
-        if (disconnected) _connected = false;
-        _status = disconnected && _autoReconnectEnabled
-            ? 'Connection interrupted · reconnecting automatically'
-            : message;
-      });
-      if (disconnected) _scheduleReconnect(device);
+      setState(() => _status = message);
     }
 
     final hasRemote =
@@ -517,7 +678,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     );
     RemoteLinkInputClient? candidate;
     try {
-      if (previous != null) await previous.close();
+      await closing;
       if (!mounted || generation != _connectionGeneration) return;
       if (routes.isEmpty) {
         if (!mounted || generation != _connectionGeneration) return;
@@ -544,7 +705,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
                   }
                 },
               )
-            : RemoteLinkLanClient(link, onStatus: onStatus);
+            : widget.createLanClient(link, onStatus: onStatus);
         candidate = client;
         try {
           _client = client;
@@ -600,7 +761,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
           }
           if (mounted) {
             setState(() {
-              _connected = true;
+              _accept(client, device, generation);
               _selectedPcId = device.id;
               _status = 'Connected to ${device.name}.';
             });
@@ -650,7 +811,8 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
               ? '${device.name} is paused. Resume RemoteLink on Windows and try again.'
               : switch (error) {
                   RemoteConnectFailure.offline => 'PC offline. Keep Windows awake and RemoteLink open, then retry.',
-                  RemoteConnectFailure.relayStarting => 'The backup connection is starting. Retrying automatically. No need to scan again.',
+                  RemoteConnectFailure.relayStarting =>
+                    'The backup connection is starting. No need to scan again.',
                   RemoteConnectFailure.noRelay => 'Your PC answered, but the direct connection failed and no relay is available. Use the PC’s Wi-Fi for now.',
                   RemoteConnectFailure.peerPath => 'The PC answered, but this network could not connect. Try another network.',
                   _ => 'Could not connect. Check that RemoteLink is open on the PC and retry.',
@@ -670,15 +832,6 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     }
   }
 
-  bool _looksDisconnected(String message) =>
-      message.contains('stopped responding') ||
-      message.contains('connection was interrupted') ||
-      message.contains('channel closed') ||
-      message.contains('signaling connection failed') ||
-      message.contains('Disconnected from PC') ||
-      message.contains('Control link timed out') ||
-      message.contains('Control link failed');
-
   void _scheduleReconnect(TrustedPc device, {bool immediate = false}) {
     if (!_foreground ||
         !_autoReconnectEnabled ||
@@ -689,12 +842,16 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     if (immediate) _reconnectTimer?.cancel();
     if (_reconnectTimer?.isActive == true) return;
     if (immediate) _reconnectAttempt = 0;
+    // Exhaust the existing backoff sequence, then wait for an explicit
+    // retry, a network change or a foreground transition.
+    if (_reconnectAttempt >= 6) return;
     final delay = immediate
         ? Duration.zero
         : reconnectDelay(_reconnectAttempt++, Random().nextDouble());
     _reconnectTimer = Timer(delay, () async {
       _reconnectTimer = null;
       if (!mounted || !_autoReconnectEnabled || _connected) return;
+      if (_recovering) return;
       if (_busy) {
         _scheduleReconnect(device);
         return;
@@ -743,7 +900,8 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   Future<void> _chooseConnectedPc() async {
-    if (_busy) return;
+    final source = _active;
+    if (_busy || source == null) return;
     final selected = await showModalBottomSheet<TrustedPc>(
       context: context,
       showDragHandle: true,
@@ -765,30 +923,39 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         ),
       ),
     );
-    if (!mounted || selected == null || selected.id == _selectedPcId) return;
+    if (!mounted ||
+        !identical(source, _active) ||
+        selected == null ||
+        selected.id == _selectedPcId) {
+      return;
+    }
     await _disconnect();
     if (mounted) await _connectTrusted(selected);
   }
 
   Future<void> _disconnect() async {
     if (_busy && !_connectingSaved) return;
+    _clearControls();
+    _recovering = false;
     _connectingSaved = false;
-    ++_connectionGeneration;
+    final generation = ++_connectionGeneration;
     _autoReconnectEnabled = false;
     _reconnectTimer?.cancel();
     final client = _client;
     setState(() {
       _client = null;
-      _connected = false;
-      _busy = true;
+      _busy = client != null;
+      _status = '';
     });
     try {
       await client?.close();
     } finally {
-      if (mounted) {
+      if (mounted && generation == _connectionGeneration) {
         setState(() {
           _busy = false;
-          _status = _trustedPcs.isEmpty
+          _status = _dashboard
+              ? ''
+              : _trustedPcs.isEmpty
               ? 'Disconnected. Scan a fresh pairing QR to reconnect.'
               : 'Disconnected. Select a saved PC to reconnect.';
         });
@@ -796,18 +963,15 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
     }
   }
 
-  void _send(String type, Map<String, Object?> fields) {
-    if (_client?.send(type, fields) != true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Input was not sent. Check the connection.'),
-        ),
-      );
+  void _click(RemoteLinkInputClient? source, String button) {
+    if (source != null && identical(source, _active)) {
+      source.send('click', {'button': button});
     }
   }
 
   void _openPowerMenu() {
-    final client = _client;
+    final client = _active;
+    if (client == null) return;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -815,14 +979,19 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
         client: client,
         onWake: () {
           final pc = _selectedPc;
-          if (mounted && pc != null) unawaited(wakePc(this.context, pc.id));
+          if (mounted && pc != null && identical(_active, client)) {
+            unawaited(
+              wakePc(
+                this.context,
+                pc.id,
+                allowed: () => mounted && identical(_active, client),
+              ),
+            );
+          }
         },
         onSleepAccepted: () {
-          if (!mounted) return;
-          setState(() {
-            _connected = false;
-            _status = 'Sleep request accepted. PC is going to sleep…';
-          });
+          if (!mounted || !identical(_active, client)) return;
+          unawaited(_disconnect());
         },
       ),
     );
@@ -835,7 +1004,7 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   Future<void> _openDetails() async {
-    final client = _client;
+    final client = _active;
     if (client == null) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -861,26 +1030,27 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
   }
 
   Future<void> _openPresentationMode() async {
-    final active = _client;
+    final active = _active;
     if (active == null) return;
     if (active.presentationLaser.value) {
       await active.sendPresentation('pointer-off');
-      if (!mounted || active != _client) return;
+      if (!mounted || !identical(active, _active)) return;
     }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => PresentationPage(
           pcName: _selectedPc?.name ?? 'Paired PC',
           sendAction: (action) async {
-            final current = _client;
-            if (current == null) {
+            if (!identical(active, _active)) {
               throw StateError(
                 'The connection changed. Return to the control screen and reconnect.',
               );
             }
-            return current.sendPresentation(action);
+            return active.sendPresentation(action);
           },
-          sendLaserPosition: (x, y) => _client?.sendLaserPosition(x, y),
+          sendLaserPosition: (x, y) {
+            if (identical(active, _active)) active.sendLaserPosition(x, y);
+          },
         ),
       ),
     );
@@ -888,83 +1058,141 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
 
   void _openControlsMenu() {
     final navigator = Navigator.of(context);
+    final source = _active;
+    final online = source != null;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.screen_rotation),
-              title: const Text('Air Mouse'),
-              subtitle: const Text('Move your phone and click with volume buttons'),
-              onTap: () {
-                navigator.pop();
-                final client = _client;
-                if (client == null || !client.connected || !mounted) return;
-                unawaited(Navigator.of(this.context).push<void>(
-                  MaterialPageRoute(builder: (_) => AirMousePage(client: client)),
-                ));
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.tune),
-              title: const Text('Pointer sensitivity'),
-              subtitle: StatefulBuilder(
-                builder: (context, updateSheet) => Slider(
-                  label: _sensitivity.toStringAsFixed(1),
-                  value: _sensitivity,
-                  min: .5,
-                  max: 2.5,
-                  onChanged: (value) {
-                    setState(() => _sensitivity = value);
-                    updateSheet(() {});
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!online)
+                ListTile(
+                  leading: const Icon(Icons.devices),
+                  title: const Text('Manage PCs'),
+                  enabled: !_busy && !_recovering,
+                  onTap: () {
+                    navigator.pop();
+                    _manageConnections();
                   },
                 ),
+              ListTile(
+                enabled: online,
+                trailing: online ? null : const Icon(Icons.lock_outline),
+                leading: const Icon(Icons.screen_rotation),
+                title: const Text('Air Mouse'),
+                subtitle: const Text(
+                  'Move your phone and click with volume buttons',
+                ),
+                onTap: () {
+                  navigator.pop();
+                  final client = source;
+                  if (client == null ||
+                      !identical(client, _active) ||
+                      !mounted) {
+                    return;
+                  }
+                  unawaited(
+                    Navigator.of(this.context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            AirMousePage(client: client, ended: client.ended),
+                      ),
+                    ),
+                  );
+                },
               ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.slideshow),
-              title: const Text('Presentation mode'),
-              subtitle: const Text('PowerPoint, PDF and laser pointer'),
-              onTap: () {
-                navigator.pop();
-                _openPresentationMode();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.power_settings_new),
-              title: const Text('PC power'),
-              onTap: () {
-                navigator.pop();
-                _openPowerMenu();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.info_outline),
-              title: const Text('Connection details'),
-              onTap: () {
-                navigator.pop();
-                unawaited(_openDetails());
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.link_off),
-              title: const Text('Disconnect'),
-              onTap: () {
-                navigator.pop();
-                unawaited(_disconnect());
-              },
-            ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.tune),
+                title: const Text('Pointer sensitivity'),
+                subtitle: StatefulBuilder(
+                  builder: (context, updateSheet) => Slider(
+                    label: _sensitivity.toStringAsFixed(1),
+                    value: _sensitivity,
+                    min: .5,
+                    max: 2.5,
+                    onChanged: (value) {
+                      setState(() => _sensitivity = value);
+                      updateSheet(() {});
+                    },
+                  ),
+                ),
+              ),
+              ListTile(
+                enabled: online,
+                trailing: online ? null : const Icon(Icons.lock_outline),
+                leading: const Icon(Icons.slideshow),
+                title: const Text('Presentation mode'),
+                subtitle: const Text('PowerPoint, PDF and laser pointer'),
+                onTap: () {
+                  navigator.pop();
+                  if (online && identical(source, _active)) {
+                    _openPresentationMode();
+                  }
+                },
+              ),
+              ListTile(
+                enabled: online,
+                trailing: online ? null : const Icon(Icons.lock_outline),
+                leading: const Icon(Icons.power_settings_new),
+                title: const Text('PC power'),
+                onTap: () {
+                  navigator.pop();
+                  if (online && identical(source, _active)) _openPowerMenu();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('Connection details'),
+                onTap: () {
+                  navigator.pop();
+                  unawaited(
+                    online ? _openDetails() : _showConnectionDiagnostics(),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.help_outline),
+                title: const Text('Connection help'),
+                onTap: () {
+                  navigator.pop();
+                  showDialog<void>(
+                    context: this.context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Connect to a PC'),
+                      content: const Text(
+                        'Join the same Wi-Fi and choose Pair Device on Windows. Scan the QR and approve the matching code. For a saved PC, choose Reconnect.\n\nNo network? Choose Bluetooth mouse. It uses separate Bluetooth pairing for mouse controls only.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              if (online)
+                ListTile(
+                  leading: const Icon(Icons.link_off),
+                  title: const Text('Disconnect'),
+                  onTap: () {
+                    navigator.pop();
+                    unawaited(_disconnect());
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   void _openKeyboard() {
-    final client = _client;
+    final client = _active;
     if (client == null) return;
     showModalBottomSheet<void>(
       context: context,
@@ -973,192 +1201,297 @@ class _RemoteLinkHomeState extends State<RemoteLinkHome>
       builder: (context) => KeyboardSheet(
         draft: _textInput,
         send: (type, fields) =>
-            mounted && identical(client, _client) && client.send(type, fields),
+            mounted && identical(client, _active) && client.send(type, fields),
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      leading: _connected
-          ? IconButton(
-              tooltip: 'Controls menu',
-              onPressed: _openControlsMenu,
-              icon: const Icon(Icons.menu),
-            )
-          : null,
-      title: const FittedBox(fit: BoxFit.scaleDown, child: Text('RemoteLink')),
-      actions: [
-        if (!_connected) const BluetoothButton(),
-        if (!_connected)
-          IconButton(
-            tooltip: 'Connection diagnostics',
-            onPressed: _showConnectionDiagnostics,
-            icon: const Icon(Icons.monitor_heart_outlined),
-          ),
-        if (_connected)
-          IconButton(
-            tooltip: 'Presentation mode',
-            onPressed: _openPresentationMode,
-            icon: const Icon(Icons.slideshow),
-          ),
-        if (_selectedPc != null && !_connected)
-          IconButton(
-            tooltip: 'Refresh connection',
-            onPressed: _busy ? null : _refreshConnection,
-            icon: const Icon(Icons.refresh),
-          ),
-      ],
-    ),
-    body: SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _connectionHeader() {
+    final pc = _selectedPc;
+    final retry = _reconnectTimer?.isActive == true;
+    final connecting = _connectingSaved || _recovering;
+    final label = _recovering || retry
+        ? 'Reconnecting'
+        : connecting
+        ? 'Connecting'
+        : 'Disconnected';
+    final action = retry || connecting
+        ? 'Cancel'
+        : pc == null
+        ? 'Connect'
+        : 'Reconnect';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
           children: [
-            if (!_connected && _status.isNotEmpty)
-              ConnectionStatusBanner(
-                status: _status,
-                connected: _connected,
-                busy: _busy,
-              ),
-            if (!_connected &&
-                (_connectingSaved || _reconnectTimer?.isActive == true))
-              TextButton.icon(
-                onPressed: _disconnect,
-                icon: const Icon(Icons.close),
-                label: const Text('Stop connecting'),
-              ),
-            if (!_connected && _status.isNotEmpty) const SizedBox(height: 12),
-            if (!_connected) ...[
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_loadingDevices)
-                        const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: Center(child: CircularProgressIndicator()),
-                        ),
-                      if (_trustedPcs.isNotEmpty) ...[
-                        const Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'My PCs',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        ..._trustedPcs.map(
-                          (device) => Card(
-                            child: ListTile(
-                              leading: const Icon(Icons.computer),
-                              title: Text(device.name),
-                              subtitle: Text(
-                                device.remoteOrigin != null &&
-                                        device.remotePcId != null &&
-                                        device.remotePcKey != null
-                                    ? 'Tap to connect'
-                                    : 'Tap to connect on the PC’s Wi-Fi',
-                              ),
-                              onTap: _busy
-                                  ? null
-                                  : () => unawaited(_connectTrusted(device)),
-                              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                              IconButton(
-                                tooltip: 'Wake PC',
-                                onPressed: () => unawaited(wakePc(context, device.id)),
-                                icon: const Icon(Icons.power_settings_new),
-                              ),
-                              IconButton(
-                                tooltip: 'Forget this PC',
-                                onPressed: _busy
-                                    ? null
-                                    : () => unawaited(_forget(device)),
-                                icon: const Icon(Icons.delete_outline),
-                              )]),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (!_loadingDevices && _trustedPcs.isEmpty)
-                        FirstPcSetup(onScan: _busy ? null : _scan),
-                      if (_trustedPcs.isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: _busy ? null : _scan,
-                          icon: const Icon(Icons.qr_code_scanner),
-                          label: const Text('Scan a QR for another PC'),
-                        ),
-                      if (!_loadingDevices)
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () => setState(() {
-                                  _pauseReconnect();
-                                  _manual = !_manual;
-                                }),
-                          child: Text(
-                            _manual
-                                ? 'Hide link entry'
-                                : 'Use a pairing link instead',
-                          ),
-                        ),
-                      if (_manual) ...[
-                        TextField(
-                          controller: _linkInput,
-                          keyboardType: TextInputType.url,
-                          decoration: const InputDecoration(
-                            labelText: 'Full pairing link',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => unawaited(_pair(_linkInput.text)),
-                          child: const Text('Pair with this PC'),
-                        ),
-                      ],
-                    ],
-                  ),
+            const Icon(Icons.link_off),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    if (pc != null)
+                      Text(pc.name, overflow: TextOverflow.ellipsis),
+                  ],
                 ),
               ),
-            ] else ...[
-              Expanded(
-                child: ControlSurface(
-                  client: _client!,
-                  pcName: _selectedPc?.name ?? 'Paired PC',
-                  sensitivity: _sensitivity,
-                  onConnectForScreen: _selectedPc?.remotePcKey != null && !_busy
-                      ? () {
-                          final pc = _selectedPc;
-                          if (pc != null) {
-                            unawaited(
-                              _connectTrusted(
-                                pc,
-                                refresh: true,
-                                preferScreenView: true,
-                              ),
-                            );
-                          }
-                        }
-                      : null,
-                  onLeftClick: () => _send('click', {'button': 'left'}),
-                  onRightClick: () => _send('click', {'button': 'right'}),
-                  onKeyboard: _openKeyboard,
-                  onSelectPc: _chooseConnectedPc,
-                ),
-              ),
-            ],
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+              onPressed: connecting || retry
+                  ? _disconnect
+                  : _busy
+                  ? null
+                  : pc == null
+                  ? _manageConnections
+                  : () => _connectTrusted(pc),
+              child: Text(action),
+            ),
           ],
         ),
+        if (_status.isNotEmpty)
+          Text(_status, maxLines: 2, overflow: TextOverflow.ellipsis),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final source = _active;
+    return Scaffold(
+      appBar: AppBar(
+        leading: _dashboard
+            ? IconButton(
+                tooltip: 'Controls menu',
+                onPressed: _openControlsMenu,
+                icon: const Icon(Icons.menu),
+              )
+            : null,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('RemoteLink'),
+        ),
+        actions: [
+          if (!_busy || _connectingSaved)
+            BluetoothButton(onOpen: _openBluetooth),
+          if (!_dashboard)
+            IconButton(
+              tooltip: 'Connection diagnostics',
+              onPressed: _showConnectionDiagnostics,
+              icon: const Icon(Icons.monitor_heart_outlined),
+            ),
+          if (_dashboard)
+            IconButton(
+              tooltip: source == null
+                  ? 'Presentation mode · Connect to a PC first'
+                  : 'Presentation mode',
+              onPressed: source == null
+                  ? null
+                  : () {
+                      if (identical(source, _active)) _openPresentationMode();
+                    },
+              icon: const Icon(Icons.slideshow),
+            ),
+          if (_selectedPc != null && !_dashboard)
+            IconButton(
+              tooltip: 'Refresh connection',
+              onPressed: _busy ? null : _refreshConnection,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
       ),
-    ),
-  );
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!_dashboard && _status.isNotEmpty)
+                ConnectionStatusBanner(
+                  status: _status,
+                  connected: _connected,
+                  busy: _busy,
+                ),
+              if (!_dashboard &&
+                  (_connectingSaved || _reconnectTimer?.isActive == true))
+                TextButton.icon(
+                  onPressed: _disconnect,
+                  icon: const Icon(Icons.close),
+                  label: const Text('Stop connecting'),
+                ),
+              if (!_dashboard && _status.isNotEmpty) const SizedBox(height: 12),
+              if (!_dashboard) ...[
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!_busy || _connectingSaved)
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.bluetooth),
+                            label: const Text('Bluetooth mouse · Offline'),
+                            onPressed: _openBluetooth,
+                          ),
+                        if (_loadingDevices)
+                          const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: Center(child: CircularProgressIndicator()),
+                          ),
+                        if (_trustedPcs.isNotEmpty) ...[
+                          const Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'My PCs',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ..._trustedPcs.map(
+                            (device) => Card(
+                              child: ListTile(
+                                leading: const Icon(Icons.computer),
+                                title: Text(device.name),
+                                subtitle: Text(
+                                  device.remoteOrigin != null &&
+                                          device.remotePcId != null &&
+                                          device.remotePcKey != null
+                                      ? 'Tap to connect'
+                                      : 'Tap to connect on the PC’s Wi-Fi',
+                                ),
+                                onTap: _busy
+                                    ? null
+                                    : () => unawaited(_connectTrusted(device)),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: 'Wake PC · Connect first',
+                                      onPressed: null,
+                                      icon: const Icon(
+                                        Icons.power_settings_new,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Forget this PC',
+                                      onPressed: _busy
+                                          ? null
+                                          : () => unawaited(_forget(device)),
+                                      icon: const Icon(Icons.delete_outline),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (!_loadingDevices && _trustedPcs.isEmpty)
+                          FirstPcSetup(onScan: _busy ? null : _scan),
+                        if (_trustedPcs.isNotEmpty)
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _scan,
+                            icon: const Icon(Icons.qr_code_scanner),
+                            label: const Text('Scan a QR for another PC'),
+                          ),
+                        if (!_loadingDevices)
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => setState(() {
+                                    _pauseReconnect();
+                                    _manual = !_manual;
+                                  }),
+                            child: Text(
+                              _manual
+                                  ? 'Hide link entry'
+                                  : 'Use a pairing link instead',
+                            ),
+                          ),
+                        if (_manual) ...[
+                          TextField(
+                            controller: _linkInput,
+                            keyboardType: TextInputType.url,
+                            decoration: const InputDecoration(
+                              labelText: 'Full pairing link',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: _busy
+                                ? null
+                                : () => unawaited(_pair(_linkInput.text)),
+                            child: const Text('Pair with this PC'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                SafeArea(
+                  top: false,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.arrow_forward),
+                    label: const Text('Continue offline'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: _busy && !_connectingSaved
+                        ? null
+                        : _continueOffline,
+                  ),
+                ),
+              ] else ...[
+                Expanded(
+                  child: ControlSurface(
+                    key: ObjectKey(source),
+                    connectionHeader: source == null
+                        ? _connectionHeader()
+                        : null,
+                    client: source,
+                    pcName: _selectedPc?.name ?? 'Paired PC',
+                    sensitivity: _sensitivity,
+                    onConnectForScreen:
+                        source != null &&
+                            _selectedPc?.remotePcKey != null &&
+                            !_busy
+                        ? () {
+                            final pc = _selectedPc;
+                            if (pc != null && identical(source, _active)) {
+                              unawaited(
+                                _connectTrusted(
+                                  pc,
+                                  refresh: true,
+                                  preferScreenView: true,
+                                ),
+                              );
+                            }
+                          }
+                        : null,
+                    onLeftClick: () => _click(source, 'left'),
+                    onRightClick: () => _click(source, 'right'),
+                    onKeyboard: () {
+                      if (source != null && identical(source, _active)) {
+                        _openKeyboard();
+                      }
+                    },
+                    onSelectPc: source == null ? null : _chooseConnectedPc,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

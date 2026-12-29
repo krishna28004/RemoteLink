@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart' as flutter;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:remotelink_android/core/lan_client.dart';
 import 'package:remotelink_android/features/control/control_widgets.dart';
 import 'package:remotelink_android/features/control/scroll_wheel.dart';
+import 'package:remotelink_android/features/control/signal_badge.dart';
 
 class _InputClient implements RemoteLinkInputClient {
   @override
@@ -29,6 +31,7 @@ class _InputClient implements RemoteLinkInputClient {
   @override
   RTCVideoRenderer? get screenRenderer => null;
 
+  final moves = <Map<String, Object?>>[];
   final commands = <String>[];
   final scrolls = <Map<String, Object?>>[];
   final keys = <Object?>[];
@@ -38,6 +41,7 @@ class _InputClient implements RemoteLinkInputClient {
   @override
   bool send(String type, [Map<String, Object?> fields = const {}]) {
     commands.add(type);
+    if (type == 'move') moves.add(fields);
     if (type == 'scroll') scrolls.add(fields);
     if (type == 'key') keys.add(fields['key']);
     if (type == 'present' && fields['action'] is String) {
@@ -70,7 +74,127 @@ class _InputClient implements RemoteLinkInputClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _DragInputClient extends _InputClient implements DragInputCapability {
+  @override
+  bool get supportsDrag => true;
+}
+
+class _TimedClient extends _InputClient with PointerTiming {
+  @override
+  double? get lastRtt => 23;
+  @override
+  int? get pendingPingMs => null;
+}
+
 void main() {
+  test('radio levels and bounded timing history', () {
+    expect([-127, -90, -74, -65, -52, 0].map(wifiBars), [0, 1, 2, 3, 4, 0]);
+    final client = _TimedClient();
+    client.recordFrameDelay(901);
+    expect(client.timingSummary['frameDelayMaxMs'], 901);
+    for (int i = 0; i < 4000; i++) {
+      client.recordFrameDelay(2);
+    }
+    expect(client.timingSummary['frameDelayMaxMs'], 2);
+  });
+  testWidgets(
+    'signal distinguishes Wi-Fi from PC response and tap does not switch PC',
+    (t) async {
+      const channel = MethodChannel('remotelink/network');
+      final messenger = t.binding.defaultBinaryMessenger;
+      Object current = -82;
+      messenger.setMockMethodCallHandler(channel, (call) async => current);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      var switched = false;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListTile(
+              onTap: () => switched = true,
+              trailing: SignalBadge(client: _TimedClient()),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.tap(find.byType(SignalBadge));
+      await t.pumpAndSettle();
+      expect(switched, isFalse);
+      expect(find.textContaining('Weak (-82 dBm)'), findsOneWidget);
+      expect(find.textContaining('23 ms'), findsOneWidget);
+      current = 'Mobile data';
+      await t.pump(const Duration(seconds: 3));
+      expect(find.byIcon(Icons.cell_tower), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'fine motion preserves first samples and sends before next timer',
+    (t) async {
+      final client = _TimedClient();
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: Touchpad(client: client, sensitivity: 1)),
+        ),
+      );
+      final center = t.getCenter(find.byType(Touchpad));
+      final finger = await t.startGesture(center);
+      await finger.moveBy(const Offset(3, 0));
+      expect(client.moves, isEmpty);
+      await finger.moveBy(const Offset(3, 0));
+      expect(client.moves, [
+        {'dx': 6, 'dy': 0},
+      ]);
+      await finger.up();
+      await t.pump(const Duration(seconds: 1));
+      expect(client.timingSummary['frameDelayMaxMs'], isNull);
+      final tap = await t.startGesture(center);
+      await tap.moveBy(const Offset(2, 1));
+      await tap.up();
+      expect(client.commands, ['move', 'click']);
+    },
+  );
+  testWidgets('hold and move drags, then releases on lift or cancel', (
+    tester,
+  ) async {
+    final client = _DragInputClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Touchpad(client: client, sensitivity: 1)),
+      ),
+    );
+    final center = tester.getCenter(find.byType(Touchpad));
+    final first = await tester.startGesture(center);
+    await tester.pump(const Duration(milliseconds: 501));
+    await first.moveBy(const Offset(35, 12));
+    await tester.pump(const Duration(milliseconds: 32));
+    await first.up();
+    expect(client.commands, ['drag', 'drag-end']);
+    client.commands.clear();
+    final second = await tester.startGesture(center);
+    await tester.pump(const Duration(milliseconds: 501));
+    await second.moveBy(const Offset(20, 0));
+    await tester.pump(const Duration(milliseconds: 32));
+    await second.cancel();
+    expect(client.commands, ['drag', 'drag-end']);
+  });
+
+  testWidgets('older PCs keep normal touchpad gestures', (tester) async {
+    final client = _InputClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Touchpad(client: client, sensitivity: 1)),
+      ),
+    );
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byType(Touchpad)),
+    );
+    await tester.pump(const Duration(milliseconds: 501));
+    await finger.moveBy(const Offset(25, 0));
+    await tester.pump(const Duration(milliseconds: 32));
+    await finger.up();
+    expect(client.commands, isNotEmpty);
+    expect(client.commands, everyElement('move'));
+  });
   testWidgets('Home wheel scrolls both ways without moving or clicking', (
     tester,
   ) async {
@@ -98,6 +222,14 @@ void main() {
     await tester.tap(find.byType(Switch).last);
     await tester.pump();
     expect(tester.getCenter(wheel).dx, lessThan(pad.center.dx));
+    const audio = MethodChannel('remotelink/wheel');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final ticks = <String>[];
+    messenger.setMockMethodCallHandler(audio, (call) async {
+      ticks.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(audio, null));
     final finger = await tester.startGesture(tester.getCenter(wheel));
     await finger.moveBy(const Offset(0, -36));
     await finger.moveBy(const Offset(0, 54));
@@ -109,6 +241,7 @@ void main() {
       {'x': 0, 'y': -3},
     ]);
     expect(client.commands, ['scroll', 'scroll']);
+    expect(ticks, ['tick', 'tick']);
     expect(client.presentationActions, isEmpty);
     await tester.tap(find.byType(Switch).first);
     await tester.pump();

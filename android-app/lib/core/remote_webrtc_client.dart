@@ -18,7 +18,18 @@ import 'video_liveness.dart';
 /// Device enrollment and signed peer proof happen before controls are enabled.
 enum RemoteConnectFailure { offline, peerPath, noRelay, relayStarting }
 
-class RemoteLinkRemoteClient implements RemoteLinkInputClient {
+class RemoteLinkRemoteClient
+    with PointerTiming, ControlEvents
+    implements
+        DragInputCapability,
+        RecenterCapability,
+        DesktopControl,
+        ScreenRequestState {
+  @override
+  bool supportsRecenter = false;
+  bool _supportsDrag = false;
+  @override
+  bool get supportsDrag => _supportsDrag;
   RemoteLinkRemoteClient(
     this.device, {
     required this.onStatus,
@@ -88,6 +99,51 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   final VideoLiveness _videoLiveness = VideoLiveness();
   bool _videoBaselineSet = false;
   Timer? _screenDeadline;
+  String? _monitorShare;
+  String? _captureSource;
+  bool _switchingToDesktop = false;
+
+  @override
+  String get desktopHint => switch (_captureSource) {
+    'multiple' => 'View only · Use one active Windows display',
+    'window' => 'Window shared · View only',
+    'monitor' => 'Desktop touch unavailable · Check PC connection',
+    _ => 'View only · Choose Entire Screen on the PC',
+  };
+
+  @override
+  bool requestEntireDesktop() {
+    if (_switchingToDesktop ||
+        !connected ||
+        !_screenShareActive.value ||
+        !send('screen-share-stop')) {
+      return false;
+    }
+    // Wait for the old source to be detached before asking for fresh PC consent.
+    _switchingToDesktop = true;
+    desktopCursor.value = null;
+    _monitorShare = null;
+    _screenSourceApproved = false;
+    _screenShareActive.value = false;
+    _screenStatus.value = 'Switching to desktop…';
+    _waitForScreen(
+      'Could not stop the window share',
+      timeout: const Duration(seconds: 8),
+    );
+    return true;
+  }
+
+  @override
+  bool get canTouchDesktop =>
+      connected && _screenShareActive.value && _monitorShare != null;
+
+  @override
+  final ValueNotifier<(double, double)?> desktopCursor =
+      ValueNotifier<(double, double)?>(null);
+
+  bool _screenRequested = false;
+  @override
+  bool get screenRequested => _screenRequested;
   bool _screenSourceApproved = false;
   int _screenGeneration = 0;
   String _iceState = 'new';
@@ -124,6 +180,23 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   DateTime? _pongAt;
   bool _closed = false;
   bool _authorized = false;
+  int _inputEpoch = 0;
+  void _suspendControl() {
+    if (!_authorized || _iceRecoveryStarted != null) return;
+    _inputEpoch++;
+    for (final pending in [
+      ..._pendingPowerResults.values,
+      ..._pendingPresentationResults.values,
+    ]) {
+      if (!pending.isCompleted) pending.complete(false);
+    }
+    _pendingPowerResults.clear();
+    _pendingPresentationResults.clear();
+    _presentationLaser.value = false;
+    _resetScreen('Request live screen');
+    onLinkEvent?.call(LinkEvent.suspended);
+  }
+
   final HostProofGate _hostProof = HostProofGate();
   String _roomId = '';
   final String _correlationId = List<int>.generate(
@@ -139,6 +212,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   bool get connected =>
       !_closed &&
       _authorized &&
+      _iceRecoveryStarted == null &&
       hasRecentControlResponse(DateTime.now(), _pongAt) &&
       _input?.state == RTCDataChannelState.RTCDataChannelOpen;
 
@@ -215,9 +289,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       'rttMedianMs': p(.5),
       'rttP95Ms': p(.95),
       'rttMaxMs': sorted.isEmpty ? 0 : sorted.last,
-      'frameDelayMedianMs': 0,
-      'frameDelayP95Ms': 0,
-      'frameDelayMaxMs': 0,
+      ...timingSummary,
       'serverApplyMs': _serverApplyMs,
       'interruptions': _interruptions,
     };
@@ -229,7 +301,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   void recordPointerSample() => _generated++;
 
   @override
-  void recordFrameDelay(double delayMs) {}
+  double? get lastRtt => _rtts.lastOrNull;
+  @override
+  int? get pendingPingMs => _ping?.elapsedMilliseconds;
 
   @override
   void recordPointerFrame({required int coalesced, required bool sent}) {
@@ -437,7 +511,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       if (_iceRecoveryStarted == null &&
           _pongAt != null &&
           DateTime.now().difference(_pongAt!) > const Duration(seconds: 12)) {
-        _interruptions++;
+        _declareInterruption();
         onStatus('Remote PC stopped responding. Reconnect when it is online.');
         unawaited(close());
       } else if (_ping == null && send('ping')) {
@@ -671,15 +745,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       _connectionState = state.name;
       if (_closed) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        final recovering = _iceRecoveryStarted != null;
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
         _iceRecoveryStarted = null;
         _iceRestartCount = 0;
         _pongAt = DateTime.now();
         _ping = null;
+        if (recovering && connected) onLinkEvent?.call(LinkEvent.restored);
         return;
       }
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        _suspendControl();
         _iceRecoveryStarted ??= DateTime.now();
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = Timer(
@@ -702,6 +779,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           );
           return;
         }
+        _suspendControl();
         _iceRecoveryStarted ??= DateTime.now();
         unawaited(_tryIceRestart());
       }
@@ -870,6 +948,9 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _iceRecoveryTimer?.cancel();
     _iceRecoveryTimer = null;
     _iceRecoveryStarted = null;
+    _authorized = false;
+    _inputEpoch++;
+    onLinkEvent?.call(LinkEvent.lost);
     onStatus('Remote WebRTC connection was interrupted.');
   }
 
@@ -941,8 +1022,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       if (reliable &&
           state == RTCDataChannelState.RTCDataChannelClosed &&
           !_closed) {
-        _interruptions++;
-        onStatus('Remote control channel closed.');
+        _declareInterruption();
       }
     };
     channel.onMessage = (message) {
@@ -972,6 +1052,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
             );
             return;
           }
+          supportsRecenter = decoded['recenter'] == true;
+          _supportsDrag = decoded['drag'] == true;
           _authorized = true;
           _pongAt = DateTime.now();
           if (!_ready.isCompleted) _ready.complete();
@@ -985,16 +1067,43 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           if (decoded['serverApplyMs'] is num) {
             _serverApplyMs = (decoded['serverApplyMs'] as num).toDouble();
           }
+        } else if (decoded['type'] == 'cursor' &&
+            _authorized &&
+            _screenSourceApproved &&
+            _monitorShare != null &&
+            decoded['share'] == _monitorShare) {
+          final x = decoded['x'], y = decoded['y'];
+          if (x is num && y is num && x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+            desktopCursor.value = (x.toDouble(), y.toDouble());
+          }
         } else if (decoded['type'] == 'screen-share-started' && _authorized) {
+          if (!connected || !_screenRequested || _switchingToDesktop) return;
+          _captureSource = decoded['source'] as String?;
+          final share = decoded['share'];
+          _monitorShare =
+              (_captureSource == null || _captureSource == 'monitor') &&
+                  share is String &&
+                  RegExp(r'^[a-f0-9]{32}$').hasMatch(share)
+              ? share
+              : null;
           _screenSourceApproved = true;
           _screenStatus.value = 'Waiting for the first desktop frame…';
           _waitForScreen('No video frames arrived from Windows');
           unawaited(_attachScreen());
         } else if (decoded['type'] == 'screen-share-stopped' && _authorized) {
+          final switchSource = _switchingToDesktop;
           _resetScreen('Request live screen');
+          if (switchSource && !requestScreenShare()) {
+            _screenStatus.value = 'Could not reach Windows · retry';
+          }
         } else if (decoded['type'] == 'screen-share-unavailable' &&
             _authorized) {
-          _resetScreen('Windows could not start capture · retry');
+          _resetScreen(switch (decoded['reason']) {
+            'need-monitor' => 'Choose Entire Screen on Windows · retry',
+            'need-window' => 'Select one app window on Windows · retry',
+            'unknown' => 'Check Edge WebView2 on the PC · retry',
+            _ => 'Windows could not start capture · retry',
+          });
         } else if (decoded['type'] == 'power-result') {
           final id = decoded['requestId'];
           if (id is String && decoded['status'] is String) {
@@ -1004,6 +1113,10 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
           }
         } else if (decoded['type'] == 'present-result') {
           final rejectedId = decoded['requestId'];
+          if (!connected ||
+              !_pendingPresentationResults.containsKey(rejectedId)) {
+            return;
+          }
           if (rejectedId is String && decoded['status'] == 'rejected') {
             _pendingPresentationResults
                 .remove(rejectedId)
@@ -1152,12 +1265,18 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
       );
       return true;
     }
-    final payload = jsonEncode({'v': 1, 'type': type, ...fields});
+    final payload = jsonEncode({
+      'v': 1,
+      'type': type,
+      ...fields,
+      if (type == 'recenter') 'seq': _motionSequence++,
+    });
     if (_reliableQueue >= 128) return false;
+    final epoch = _inputEpoch;
     _reliableQueue++;
     _reliableWork = _reliableWork.catchError((Object _) {}).then((_) async {
       try {
-        if (_input?.state != RTCDataChannelState.RTCDataChannelOpen) return;
+        if (!connected || epoch != _inputEpoch) return;
         await _input!.send(RTCDataChannelMessage(payload));
       } catch (_) {
         // A closing channel must not poison the serialized send queue.
@@ -1325,8 +1444,13 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   }
 
   void _resetScreen(String status) {
+    _screenRequested = false;
     _screenGeneration++;
     _screenDeadline?.cancel();
+    desktopCursor.value = null;
+    _monitorShare = null;
+    _captureSource = null;
+    _switchingToDesktop = false;
     _screenSourceApproved = false;
     _screenRenderer?.srcObject = null;
     _attachedScreenTrack = null;
@@ -1338,7 +1462,8 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
 
   @override
   bool requestScreenShare() {
-    if (!send('screen-share-request')) return false;
+    if (_screenRequested || !send('screen-share-request')) return false;
+    _screenRequested = true;
     _firstFrameMs = null;
     _videoStats = {};
     _videoLiveness.reset();
@@ -1347,7 +1472,7 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     _screenStart
       ..reset()
       ..start();
-    _screenStatus.value = 'Approve screen sharing on Windows…';
+    _screenStatus.value = 'On PC, choose Share entire desktop → Entire Screen…';
     _waitForScreen(
       'Windows did not start screen sharing',
       timeout: const Duration(minutes: 2),
@@ -1436,6 +1561,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _inputEpoch++;
+    _screenRenderer?.srcObject = null;
+    desktopCursor.value = null;
+    _monitorShare = null;
+    _screenShareActive.value = false;
     _authorized = false;
     _hostProof.reset();
     _heartbeat?.cancel();
@@ -1456,11 +1586,11 @@ class RemoteLinkRemoteClient implements RemoteLinkInputClient {
     await release(_input?.close());
     await release(_motion?.close());
     await release(_peer?.close());
-    _screenRenderer?.srcObject = null;
     await release(_screenRenderer?.dispose());
     _screenRenderer = null;
     await release(_ownedScreenStream?.dispose());
     await release(_peer?.dispose());
+    desktopCursor.dispose();
     _screenShareActive.dispose();
     _screenStatus.dispose();
     _presentationLaser.dispose();

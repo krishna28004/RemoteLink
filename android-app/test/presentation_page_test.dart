@@ -8,13 +8,17 @@ void main() {
   testWidgets(
     'slide controls stay above the pad when switching laser and PDF',
     (tester) async {
+      final slideActions = <String>[];
       await tester.binding.setSurfaceSize(const Size(320, 568));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         MaterialApp(
           home: PresentationPage(
             pcName: 'Studio PC',
-            sendAction: (_) async => true,
+            sendAction: (action) async {
+              slideActions.add(action);
+              return true;
+            },
             sendLaserPosition: (_, _) {},
           ),
         ),
@@ -41,6 +45,8 @@ void main() {
       await tester.tap(find.text('PDF'));
       await tester.pumpAndSettle();
       expect(tester.getRect(next), before);
+      expect(slideActions, ['laser-on', 'laser-off']);
+      expect(find.text('Laser pointer'), findsNothing);
       expect(
         tester.getTopLeft(find.text('Pinch to zoom')).dy,
         greaterThan(before.bottom),
@@ -49,7 +55,7 @@ void main() {
     },
   );
   testWidgets(
-    'leaving PDF while enabling the pointer releases it after acknowledgement',
+    'leaving Slides while enabling the laser releases it after acknowledgement',
     (tester) async {
       final actions = <String>[];
       final enabled = Completer<bool>();
@@ -59,21 +65,17 @@ void main() {
             pcName: 'Office PC',
             sendAction: (action) {
               actions.add(action);
-              return action == 'pointer-on'
-                  ? enabled.future
-                  : Future.value(true);
+              return action == 'laser-on' ? enabled.future : Future.value(true);
             },
             sendLaserPosition: (_, _) {},
           ),
         ),
       );
-      await tester.tap(find.text('PDF'));
-      await tester.pumpAndSettle();
       await tester.tap(find.byType(SwitchListTile));
       await tester.pumpWidget(const SizedBox());
       enabled.complete(true);
       await tester.pump();
-      expect(actions, ['pointer-on', 'pointer-off']);
+      expect(actions, ['laser-on', 'laser-off']);
     },
   );
 
@@ -111,11 +113,12 @@ void main() {
     await left.up();
     await right.up();
     expect(positions, isEmpty);
-    await tester.tap(find.byType(SwitchListTile));
-    await tester.pump();
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('Laser pointer'), findsNothing);
     await tester.tapAt(center);
+    await tester.dragFrom(center, const Offset(40, 10));
     await tester.pump();
-    expect(positions, [(500, 500)]);
+    expect(positions, isEmpty);
     await tester.tap(find.text('Slides'));
     await tester.pumpAndSettle();
     expect(actions, [
@@ -123,9 +126,8 @@ void main() {
       'pdf-previous',
       'pdf-zoom-in',
       'pdf-zoom-out',
-      'pointer-on',
-      'pointer-off',
     ]);
+    expect(find.text('Laser pointer'), findsOneWidget);
     expect(find.text('Start slide show'), findsOneWidget);
   });
 

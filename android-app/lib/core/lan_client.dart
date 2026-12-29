@@ -30,7 +30,70 @@ abstract interface class RemoteLinkInputClient {
   Future<void> close();
 }
 
-class RemoteLinkLanClient implements RemoteLinkInputClient {
+/// Emitted by the actual control transport. Human-readable status is never
+/// used to grant or withdraw permission to send.
+enum LinkEvent { suspended, restored, lost }
+
+mixin ControlEvents {
+  void Function(LinkEvent)? onLinkEvent;
+}
+
+abstract interface class ScreenRequestState {
+  bool get screenRequested;
+}
+
+abstract interface class DesktopControl {
+  bool get canTouchDesktop;
+  String get desktopHint;
+  bool requestEntireDesktop();
+  ValueListenable<(double, double)?> get desktopCursor;
+}
+
+abstract interface class RecenterCapability {
+  bool get supportsRecenter;
+}
+
+abstract interface class DragInputCapability implements RemoteLinkInputClient {
+  bool get supportsDrag;
+}
+
+// Bounded ring. Never shift or sort the list on the pointer dispatch path.
+mixin PointerTiming {
+  final List<double> _delays = [];
+  int _nextDelay = 0;
+  double? get lastRtt;
+  int? get pendingPingMs;
+
+  void recordFrameDelay(double delayMs) {
+    if (_delays.length < 4000) {
+      _delays.add(delayMs);
+    } else {
+      _delays[_nextDelay] = delayMs;
+      _nextDelay = (_nextDelay + 1) % 4000;
+    }
+  }
+
+  Map<String, Object?> get timingSummary {
+    final samples = List<double>.of(_delays)..sort();
+    double? at(double fraction) => samples.isEmpty
+        ? null
+        : samples[((samples.length - 1) * fraction).round()];
+    return {
+      'frameDelayMedianMs': at(.5),
+      'frameDelayP95Ms': at(.95),
+      'frameDelayMaxMs': at(1),
+    };
+  }
+}
+
+class RemoteLinkLanClient
+    with PointerTiming, ControlEvents
+    implements DragInputCapability, RecenterCapability {
+  @override
+  bool supportsRecenter = false;
+  bool _supportsDrag = false;
+  @override
+  bool get supportsDrag => _supportsDrag;
   RemoteLinkLanClient(this.link, {required this.onStatus}) {
     final pinnedRoot = link.trustedCertificatePem;
     _http = HttpClient(
@@ -58,7 +121,10 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   DateTime? _lastPong;
   Stopwatch? _pingTimer;
   final List<double> _rttSamples = [];
-  final List<double> _frameDelaySamples = [];
+  @override
+  double? get lastRtt => _rttSamples.lastOrNull;
+  @override
+  int? get pendingPingMs => _pingTimer?.elapsedMilliseconds;
   final Map<String, Completer<bool>> _pendingPowerResults = {};
   final Map<String, Completer<bool>> _pendingPresentationResults = {};
   final ValueNotifier<bool> _screenShareActive = ValueNotifier(false);
@@ -73,6 +139,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   int _connectionInterruptions = 0;
   String _transport = 'Disconnected';
   bool _closed = false;
+  bool _readyForInput = false;
   String? pcName;
 
   static String? computerName(Object? value) {
@@ -89,6 +156,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   @override
   bool get connected =>
       !_closed &&
+      _readyForInput &&
       _socket?.readyState == WebSocket.open &&
       hasRecentControlResponse(DateTime.now(), _lastPong);
 
@@ -129,11 +197,7 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       'rttMaxMs': _rttSamples.isEmpty
           ? 0
           : _rttSamples.reduce((a, b) => a > b ? a : b),
-      'frameDelayMedianMs': _percentile(_frameDelaySamples, .5),
-      'frameDelayP95Ms': _percentile(_frameDelaySamples, .95),
-      'frameDelayMaxMs': _frameDelaySamples.isEmpty
-          ? 0
-          : _frameDelaySamples.reduce((a, b) => a > b ? a : b),
+      ...timingSummary,
       'serverApplyMs': _serverApplyMs,
       'interruptions': _connectionInterruptions,
     };
@@ -143,12 +207,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   void recordPointerSample() => _pointerGenerated++;
 
   @override
-  void recordFrameDelay(double delayMs) {
-    _frameDelaySamples.add(delayMs);
-    if (_frameDelaySamples.length > 4000) _frameDelaySamples.removeAt(0);
-  }
-
-  @override
   void recordPointerFrame({required int coalesced, required bool sent}) {
     _pointerCoalesced += coalesced;
     if (sent) {
@@ -156,12 +214,6 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     } else {
       _pointerDropped++;
     }
-  }
-
-  static double _percentile(List<double> values, double fraction) {
-    if (values.isEmpty) return 0;
-    final sorted = List<double>.of(values)..sort();
-    return sorted[((sorted.length - 1) * fraction).round()];
   }
 
   Future<Map<String, dynamic>> _post(
@@ -334,12 +386,24 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
     _socket = socket;
     _transport = 'WebSocket';
     final ready = Completer<void>();
+    void lost() {
+      if (_closed || !_readyForInput) return;
+      _readyForInput = false;
+      _heartbeat?.cancel();
+      onLinkEvent?.call(LinkEvent.lost);
+    }
+
     socket.listen(
       (data) {
+        if (_closed) return;
         try {
           final message = jsonDecode(data as String) as Map<String, dynamic>;
           switch (message['type']) {
             case 'ready':
+              if (ready.isCompleted) return;
+              _readyForInput = true;
+              supportsRecenter = message['recenter'] == true;
+              _supportsDrag = message['drag'] == true;
               _lastPong = DateTime.now();
               if (!ready.isCompleted) ready.complete();
               onStatus('Connected over secure WebSocket');
@@ -403,10 +467,12 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
         }
       },
       onError: (Object error) {
+        lost();
         if (!ready.isCompleted) ready.completeError(error);
         onStatus('Control link failed: $error');
       },
       onDone: () {
+        lost();
         if (!ready.isCompleted) {
           ready.completeError(StateError('PC closed the control link.'));
         }
@@ -422,10 +488,12 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
       cancelOnError: true,
     );
     await ready.future.timeout(const Duration(seconds: 8));
+    if (!connected) throw const SocketException("Control link closed.");
     _heartbeat = Timer.periodic(const Duration(seconds: 2), (_) {
       final lastPong = _lastPong;
       if (lastPong == null ||
           DateTime.now().difference(lastPong) > const Duration(seconds: 12)) {
+        lost();
         unawaited(socket.close());
         onStatus('Control link timed out. Reconnect from the PC.');
       } else {
@@ -440,9 +508,9 @@ class RemoteLinkLanClient implements RemoteLinkInputClient {
   @override
   bool send(String type, [Map<String, Object?> fields = const {}]) {
     final socket = _socket;
-    if (_closed || socket?.readyState != WebSocket.open) return false;
+    if (!connected || socket == null) return false;
     try {
-      socket!.add(jsonEncode({'v': 1, 'type': type, ...fields}));
+      socket.add(jsonEncode({'v': 1, 'type': type, ...fields}));
       return true;
     } on StateError {
       return false;

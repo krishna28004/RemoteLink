@@ -72,6 +72,13 @@ kotlin {
     }
 }
 
+// Load aligned native libraries directly instead of extracting a second copy.
+androidComponents {
+    onVariants(selector().withBuildType("profile")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(false)
+    }
+}
+
 flutter {
     source = "../.."
 }

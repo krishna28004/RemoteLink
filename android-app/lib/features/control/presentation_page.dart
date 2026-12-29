@@ -29,8 +29,8 @@ class _PresentationPageState extends State<PresentationPage>
   bool _pdf = false;
   final _touches = <int, Offset>{};
   double? _pinchDistance;
-  String get _laserOn => _pdf ? 'pointer-on' : 'laser-on';
-  String get _laserOff => _pdf ? 'pointer-off' : 'laser-off';
+  static const _laserOn = 'laser-on';
+  static const _laserOff = 'laser-off';
   bool _laserEnabled = false;
   int? _aimingPointer;
   Timer? _aimTimer;
@@ -145,8 +145,7 @@ class _PresentationPageState extends State<PresentationPage>
     });
   }
 
-  // The pad shares one gesture surface. Once a pinch begins, keep aiming
-  // suspended until the user lifts both fingers so the laser never jumps.
+  // PDF accepts pinch gestures only.
   void _pinch() {
     if (_touches.length != 2) return;
     final span = (_touches.values.first - _touches.values.last).distance;
@@ -202,7 +201,7 @@ class _PresentationPageState extends State<PresentationPage>
     );
   }
 
-  Widget _laserPad(double height) => SizedBox(
+  Widget _gesturePad(double height) => SizedBox(
     height: height,
     child: LayoutBuilder(
       builder: (context, constraints) {
@@ -220,13 +219,8 @@ class _PresentationPageState extends State<PresentationPage>
             onPointerDown: (event) {
               if (_pdf) {
                 _touches[event.pointer] = event.localPosition;
-                if (_touches.length > 1) {
-                  _aimingPointer = null;
-                  _pendingPosition = null;
-                  _endAim();
-                  _pinch();
-                  return;
-                }
+                _pinch();
+                return;
               }
               if (_aimingPointer != null) return;
               _aimingPointer = event.pointer;
@@ -237,7 +231,7 @@ class _PresentationPageState extends State<PresentationPage>
                 _touches[event.pointer] = event.localPosition;
                 _pinch();
               }
-              if (_aimingPointer == event.pointer) {
+              if (!_pdf && _aimingPointer == event.pointer) {
                 _aim(event.localPosition, size);
               }
             },
@@ -250,9 +244,7 @@ class _PresentationPageState extends State<PresentationPage>
                   Center(
                     child: Text(
                       _pdf
-                          ? (_laserEnabled
-                                ? 'Drag to aim · Pinch to zoom'
-                                : 'Pinch to zoom')
+                          ? 'Pinch to zoom'
                           : 'Touch and drag to aim on the slide',
                       style: const TextStyle(
                         color: frost,
@@ -353,7 +345,7 @@ class _PresentationPageState extends State<PresentationPage>
                     ),
                   ),
                 ),
-                if (widget.sendLaserPosition != null)
+                if (!_pdf && widget.sendLaserPosition != null)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     activeTrackColor: amber,
@@ -368,7 +360,7 @@ class _PresentationPageState extends State<PresentationPage>
                         : (enabled) => _send(enabled ? _laserOn : _laserOff),
                   ),
                 if (_laserEnabled || _pdf)
-                  _laserPad(padHeight)
+                  _gesturePad(padHeight)
                 else
                   SizedBox(
                     height: padHeight,

@@ -1,13 +1,28 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
+
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/lan_client.dart';
 import 'pad_style.dart';
+import 'live_desktop.dart';
 import 'scroll_wheel.dart';
+import 'signal_badge.dart';
+
+Future<void> _wheelTick() async {
+  try {
+    await const MethodChannel('remotelink/wheel').invokeMethod<void>('tick');
+  } on MissingPluginException {
+    // Native wheel feedback is optional.
+  } on PlatformException {
+    // Audio failure must never interrupt scrolling.
+  }
+}
 
 String _diagnosticsText(Map<String, Object?> values) {
   String number(String key) => values[key]?.toString() ?? '—';
@@ -143,11 +158,13 @@ class ControlSurface extends StatefulWidget {
     required this.onRightClick,
     required this.onKeyboard,
     this.onSelectPc,
+    this.connectionHeader,
     this.onConnectForScreen,
     super.key,
   });
 
-  final RemoteLinkInputClient client;
+  final RemoteLinkInputClient? client;
+  final Widget? connectionHeader;
   final String pcName;
   final double sensitivity;
   final VoidCallback onLeftClick, onRightClick, onKeyboard;
@@ -164,110 +181,165 @@ class _ControlSurfaceState extends State<ControlSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final pc = ListTile(
-      onTap: widget.onSelectPc,
-      dense: true,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-      leading: const Icon(Icons.laptop_mac_outlined, color: frost, size: 26),
-      title: Row(
-        children: [
-          Flexible(
-            child: Text(
-              widget.pcName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            ),
-          ),
-          if (widget.onSelectPc != null)
-            const Icon(Icons.expand_more, size: 20),
-        ],
-      ),
-      trailing: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.circle, size: 8, color: amber),
-          SizedBox(width: 8),
-          Text('Connected'),
-        ],
-      ),
-    );
     final client = widget.client;
-    final preview = DesktopPreviewPanel(
-      key: ObjectKey(client),
-      client: client,
-      onConnectForScreen: widget.onConnectForScreen,
-    );
-    final pad = Touchpad(
-      key: ObjectKey(client),
-      client: client,
-      showWheel: _showWheel,
-      sensitivity: widget.sensitivity,
-    );
-    final actions = Row(
-      children: [
-        Expanded(
-          flex: 4,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _MouseKey(left: true, onPressed: widget.onLeftClick),
+    final enabled = client != null && client.connected;
+    final pc =
+        widget.connectionHeader ??
+        (enabled
+            ? ListTile(
+                onTap: widget.onSelectPc,
+                dense: true,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
                 ),
-                const SizedBox(width: 1),
-                Expanded(
-                  child: _MouseKey(left: false, onPressed: widget.onRightClick),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: const Icon(
+                  Icons.laptop_mac_outlined,
+                  color: frost,
+                  size: 26,
                 ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Semantics(
-            label: 'Keyboard',
-            child: Tooltip(
-              message: 'Keyboard',
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 56),
-                  padding: EdgeInsets.zero,
-                  backgroundColor: amber,
-                  foregroundColor: graphite,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+                title: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        widget.pcName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (widget.onSelectPc != null)
+                      const Icon(Icons.expand_more, size: 20),
+                  ],
+                ),
+                trailing: SignalBadge(key: ObjectKey(client), client: client),
+              )
+            : const SizedBox.shrink());
+    final preview = !enabled
+        ? null
+        : DesktopPreviewPanel(
+            onKeyboard: widget.onKeyboard,
+            key: ObjectKey(client),
+            client: client,
+            onConnectForScreen: widget.onConnectForScreen,
+          );
+    final pad = !enabled
+        ? Semantics(
+            enabled: false,
+            label: 'Touchpad unavailable. Connect to a PC to use controls.',
+            excludeSemantics: true,
+            child: const PadFace(
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.lock_outline, color: frost, size: 26),
+                        SizedBox(height: 10),
+                        Text(
+                          'Connect to a PC to use controls',
+                          style: TextStyle(color: frost),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                onPressed: widget.onKeyboard,
-                child: const Icon(Icons.keyboard_outlined, size: 22),
+              ),
+            ),
+          )
+        : Touchpad(
+            key: ObjectKey(client),
+            client: client,
+            showWheel: _showWheel,
+            sensitivity: widget.sensitivity,
+          );
+    Widget controls(Widget child) =>
+        enabled ? child : Opacity(opacity: .72, child: child);
+    final actions = controls(
+      Row(
+        children: [
+          Expanded(
+            flex: 4,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _MouseKey(
+                      left: true,
+                      onPressed: enabled ? widget.onLeftClick : null,
+                    ),
+                  ),
+                  const SizedBox(width: 1),
+                  Expanded(
+                    child: _MouseKey(
+                      left: false,
+                      onPressed: enabled ? widget.onRightClick : null,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Semantics(
+              label: 'Keyboard',
+              enabled: enabled,
+              child: Tooltip(
+                message: 'Keyboard',
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 56),
+                    padding: EdgeInsets.zero,
+                    backgroundColor: amber,
+                    foregroundColor: graphite,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  onPressed: enabled ? widget.onKeyboard : null,
+                  child: const Icon(Icons.keyboard_outlined, size: 22),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
-    final streamToggle = Row(
-      children: [
-        Expanded(
-          child: _CompactSwitch(
-            icon: Icons.desktop_windows_outlined,
-            label: 'Screen',
-            value: _showDesktopStream,
-            onChanged: (value) => setState(() => _showDesktopStream = value),
+    final streamToggle = controls(
+      Row(
+        children: [
+          Expanded(
+            child: _CompactSwitch(
+              icon: Icons.desktop_windows_outlined,
+              label: 'Screen',
+              value: enabled && _showDesktopStream,
+              // This toggle only opens the panel. The panel separately gates capture.
+              onChanged: !enabled
+                  ? null
+                  : (value) => setState(() => _showDesktopStream = value),
+            ),
           ),
-        ),
-        const SizedBox(height: 24, child: VerticalDivider(width: 12)),
-        Expanded(
-          child: _CompactSwitch(
-            icon: Icons.swap_vert_rounded,
-            label: 'Scroll',
-            value: _showWheel,
-            onChanged: (value) => setState(() => _showWheel = value),
+          const SizedBox(height: 24, child: VerticalDivider(width: 12)),
+          Expanded(
+            child: _CompactSwitch(
+              icon: Icons.swap_vert_rounded,
+              label: 'Scroll',
+              value: enabled && _showWheel,
+              onChanged: !enabled
+                  ? null
+                  : (value) => setState(() => _showWheel = value),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -327,37 +399,41 @@ class _ControlSurfaceState extends State<ControlSurface> {
 class _MouseKey extends StatelessWidget {
   const _MouseKey({required this.left, required this.onPressed});
   final bool left;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: left ? 'Left click' : 'Right click',
-    child: Material(
-      color: left ? const Color(0xffd9d9dc) : charcoal,
-      child: InkWell(
-        onTap: onPressed,
-        child: SizedBox(
-          height: 56,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CustomPaint(
-                  size: const Size(19, 24),
-                  painter: _MouseGlyph(
-                    left: left,
-                    color: left ? graphite : frost,
+  Widget build(BuildContext context) => Semantics(
+    enabled: onPressed != null,
+    button: true,
+    child: Tooltip(
+      message: left ? 'Left click' : 'Right click',
+      child: Material(
+        color: left ? const Color(0xffd9d9dc) : charcoal,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox(
+            height: 56,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CustomPaint(
+                    size: const Size(19, 24),
+                    painter: _MouseGlyph(
+                      left: left,
+                      color: left ? graphite : frost,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  left ? 'Left' : 'Right',
-                  style: TextStyle(
-                    color: left ? graphite : frost,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(width: 7),
+                  Text(
+                    left ? 'Left' : 'Right',
+                    style: TextStyle(
+                      color: left ? graphite : frost,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -450,6 +526,7 @@ class _CompactSwitch extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     label: label,
     toggled: value,
+    enabled: onChanged != null,
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -475,7 +552,9 @@ class _CompactSwitch extends StatelessWidget {
 }
 
 class DesktopPreviewPanel extends StatelessWidget {
+  final VoidCallback? onKeyboard;
   const DesktopPreviewPanel({
+    this.onKeyboard,
     required this.client,
     this.onConnectForScreen,
     super.key,
@@ -494,7 +573,10 @@ class DesktopPreviewPanel extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder<String>(
     valueListenable: client.screenStatus,
     builder: (context, status, _) {
-      final sharing = client.screenShareActive.value;
+      final sharing = client.connected && client.screenShareActive.value;
+      final requested =
+          client is ScreenRequestState &&
+          (client as ScreenRequestState).screenRequested;
       final colors = Theme.of(context).colorScheme;
       final renderer = client.screenRenderer;
       return ClipRRect(
@@ -504,8 +586,31 @@ class DesktopPreviewPanel extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
+              if (sharing && renderer != null) RTCVideoView(renderer),
               if (sharing && renderer != null)
-                RTCVideoView(renderer)
+                Positioned(
+                  top: 4,
+                  left: 4,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Open full screen',
+                    icon: const Icon(Icons.fullscreen),
+                    onPressed: () {
+                      if (!client.connected ||
+                          !client.screenShareActive.value) {
+                        return;
+                      }
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => LiveDesktop(
+                            client: client,
+                            renderer: renderer,
+                            keyboard: onKeyboard,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                )
               else
                 Center(
                   child: TextButton.icon(
@@ -519,7 +624,11 @@ class DesktopPreviewPanel extends StatelessWidget {
                           ? 'Connect for screen sharing'
                           : status,
                     ),
-                    onPressed: status.endsWith("…")
+                    onPressed:
+                        !client.connected ||
+                            (!client.supportsScreenShare &&
+                                onConnectForScreen == null) ||
+                            requested
                         ? null
                         : () {
                             if (!client.supportsScreenShare) {
@@ -536,14 +645,14 @@ class DesktopPreviewPanel extends StatelessWidget {
                               _feedback(
                                 context,
                                 client.requestScreenShare()
-                                    ? 'Approve screen sharing in the RemoteLink window on your PC.'
+                                    ? 'On your PC, choose Share entire desktop, then Entire Screen for touch.'
                                     : 'Could not reach the PC. Refresh the connection and try again.',
                               );
                             }
                           },
                   ),
                 ),
-              if (sharing)
+              if (sharing || requested)
                 Positioned(
                   top: 4,
                   right: 4,
@@ -607,7 +716,12 @@ class _PowerMenuState extends State<PowerMenu> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true ||
+        !mounted ||
+        widget.client?.connected != true ||
+        widget.client?.supportsSleep != true) {
+      return;
+    }
 
     setState(() => _sending = true);
     final messenger = ScaffoldMessenger.of(context);
@@ -616,8 +730,8 @@ class _PowerMenuState extends State<PowerMenu> {
     if (!mounted) return;
     setState(() => _sending = false);
     if (accepted) {
-      widget.onSleepAccepted();
       navigator.pop();
+      widget.onSleepAccepted();
       messenger.showSnackBar(
         const SnackBar(content: Text('Sleep request accepted. Disconnecting…')),
       );
@@ -926,6 +1040,9 @@ class _TouchpadState extends State<Touchpad> {
 
   final Map<int, Offset> _pointers = {};
   Timer? _frame;
+  Timer? _holdTimer;
+  bool _dragging = false, _dragSent = false;
+  int _lastDragHeartbeat = 0;
   DateTime? _downAt;
   Offset? _downPosition;
   bool _tapCandidate = false;
@@ -938,6 +1055,10 @@ class _TouchpadState extends State<Touchpad> {
   void initState() {
     super.initState();
     _frameClock.start();
+  }
+
+  void _startFrames() {
+    _lastFrameMicros = _frameClock.elapsedMicroseconds;
     _frame = Timer.periodic(const Duration(milliseconds: 16), (_) {
       final elapsed = _frameClock.elapsedMicroseconds;
       final intervalMs = (elapsed - _lastFrameMicros) / 1000;
@@ -949,6 +1070,9 @@ class _TouchpadState extends State<Touchpad> {
 
   @override
   void dispose() {
+    _pointers.clear();
+    _holdTimer?.cancel();
+    _endDrag();
     _frame?.cancel();
     super.dispose();
   }
@@ -963,12 +1087,21 @@ class _TouchpadState extends State<Touchpad> {
       }
       _moveX = _moveY = _wheelX = _wheelY = 0;
       _samplesSinceFlush = 0;
+      _dragSent = false;
       return;
     }
     final dx = _moveX.truncate().clamp(-512, 512);
     final dy = _moveY.truncate().clamp(-512, 512);
     if (dx != 0 || dy != 0) {
-      final sent = widget.client.send('move', {'dx': dx, 'dy': dy});
+      // Drag and its end must share the reliable, ordered control channel.
+      final sent = widget.client.send(_dragging ? 'drag' : 'move', {
+        'dx': dx,
+        'dy': dy,
+      });
+      if (_dragging && sent) {
+        _dragSent = true;
+        _lastDragHeartbeat = _frameClock.elapsedMilliseconds;
+      }
       widget.client.recordPointerFrame(
         coalesced: (_samplesSinceFlush - 1).clamp(0, 1 << 30).toInt(),
         sent: sent,
@@ -979,6 +1112,13 @@ class _TouchpadState extends State<Touchpad> {
         _moveY -= dy;
       } else {
         _moveX = _moveY = 0;
+      }
+    }
+    if (_dragging &&
+        _dragSent &&
+        _frameClock.elapsedMilliseconds - _lastDragHeartbeat >= 2000) {
+      if (widget.client.send('drag', {'dx': 0, 'dy': 0})) {
+        _lastDragHeartbeat = _frameClock.elapsedMilliseconds;
       }
     }
     final x = (_wheelX / 24).truncate().clamp(-16, 16);
@@ -995,11 +1135,29 @@ class _TouchpadState extends State<Touchpad> {
 
   void _down(PointerDownEvent event) {
     if (_pointers.isEmpty) {
+      _startFrames();
       _multi = false;
       _tapCandidate = true;
       _downAt = DateTime.now();
       _downPosition = event.localPosition;
+      _holdTimer?.cancel();
+      final client = widget.client;
+      if (client is DragInputCapability && client.supportsDrag) {
+        _holdTimer = Timer(const Duration(milliseconds: 500), () {
+          if (!mounted || _pointers.length != 1 || !_tapCandidate) return;
+          setState(() {
+            _dragging = true;
+            _tapCandidate = false;
+          });
+        });
+      }
     } else {
+      _holdTimer?.cancel();
+      if (_dragging) {
+        _flush();
+        _endDrag();
+        setState(() {});
+      }
       _tapCandidate = false;
       _moveX = _moveY = 0;
     }
@@ -1018,11 +1176,17 @@ class _TouchpadState extends State<Touchpad> {
   void _move(PointerMoveEvent event) {
     final previous = _pointers[event.pointer];
     if (previous == null) return;
-    final delta = event.localPosition - previous;
+    var delta = event.localPosition - previous;
     _pointers[event.pointer] = event.localPosition;
-    if (_downPosition != null &&
-        (event.localPosition - _downPosition!).distance > 8) {
+    final startMove =
+        _tapCandidate &&
+        _downPosition != null &&
+        (event.localPosition - _downPosition!).distance > 5;
+    if (startMove) {
+      // Preserve the small samples used to distinguish a tap from a swipe.
+      delta = event.localPosition - _downPosition!;
       _tapCandidate = false;
+      _holdTimer?.cancel();
     }
     if (_pointers.length == 2) {
       final a = _pointers.values.first;
@@ -1060,12 +1224,20 @@ class _TouchpadState extends State<Touchpad> {
       _samplesSinceFlush++;
       _moveX += delta.dx * widget.sensitivity;
       _moveY += delta.dy * widget.sensitivity;
+      if (startMove) _flush();
     }
   }
 
   void _up(PointerUpEvent event) {
+    if (!mounted || !_pointers.containsKey(event.pointer)) return;
+    _holdTimer?.cancel();
     _flush();
     _pointers.remove(event.pointer);
+    if (_pointers.isEmpty) _frame?.cancel();
+    if (_dragging) {
+      _endDrag();
+      setState(() {});
+    }
     if (_tapCandidate &&
         _downAt != null &&
         DateTime.now().difference(_downAt!) <
@@ -1076,10 +1248,24 @@ class _TouchpadState extends State<Touchpad> {
   }
 
   void _cancel(PointerCancelEvent event) {
+    _holdTimer?.cancel();
+    if (_dragging) {
+      _endDrag();
+      setState(() {});
+    }
     _pointers.remove(event.pointer);
+    if (_pointers.isEmpty) _frame?.cancel();
     _tapCandidate = false;
     _moveX = _moveY = _wheelX = _wheelY = 0;
     _samplesSinceFlush = 0;
+  }
+
+  void _endDrag() {
+    if (_dragSent && widget.client.connected) {
+      widget.client.send('drag-end');
+    }
+    _dragging = false;
+    _dragSent = false;
   }
 
   @override
@@ -1106,15 +1292,21 @@ class _TouchpadState extends State<Touchpad> {
                       ),
                     ),
                   if (box.maxHeight > 180 && !widget.showWheel)
-                    const Positioned(
+                    Positioned(
                       bottom: 18,
                       left: 10,
                       right: 10,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'Two fingers to scroll',
-                          style: TextStyle(
+                          _dragging
+                              ? 'Dragging'
+                              : widget.client is DragInputCapability &&
+                                    (widget.client as DragInputCapability)
+                                        .supportsDrag
+                              ? 'Hold to drag · Two fingers to scroll'
+                              : 'Two fingers to scroll',
+                          style: const TextStyle(
                             color: frost,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1133,8 +1325,9 @@ class _TouchpadState extends State<Touchpad> {
               alignment: Alignment.centerLeft,
               child: ScrollWheel(
                 onScroll: (steps) {
-                  if (widget.client.connected) {
-                    widget.client.send('scroll', {'x': 0, 'y': steps});
+                  if (widget.client.connected &&
+                      widget.client.send('scroll', {'x': 0, 'y': steps})) {
+                    unawaited(_wheelTick());
                   }
                 },
               ),

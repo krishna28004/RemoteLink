@@ -33,10 +33,43 @@ final class BluetoothMouse {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private MethodChannel.Result permission;
     private boolean pairing;
+    private static final int VISIBILITY = 5127;
+    private Session visibility;
+    private final android.content.SharedPreferences preferences;
+
+    private boolean preferred(BluetoothDevice device) {
+        return device.getAddress().equals(preferences.getString("offlinePc", null));
+    }
+
+    // Never choose by display name or list order, and never try an unbonded device.
+    private boolean available() {
+        if (!allowed() || !adapter.isEnabled() || !preferences.contains("offlinePc")) return false;
+        for (BluetoothDevice device : adapter.getBondedDevices()) {
+            if (preferred(device)) return true;
+        }
+        preferences.edit().remove("offlinePc").apply();
+        return false;
+    }
+
+    void background() {
+        if (visibility == null && permission == null) stop();
+    }
+
+    void visibilityResult(int request, int result) {
+        if (request != VISIBILITY) return;
+        Session owner = visibility;
+        visibility = null;
+        if (owner == null || owner != current || owner.pending == null) return;
+        if (result <= 0) { owner.close("visibility-denied"); return; }
+        timer.removeCallbacks(owner.timeout);
+        owner.pending.success(null);
+        owner.pending = null;
+    }
     private Session current;
 
     BluetoothMouse(Activity activity, MethodChannel channel) {
         this.activity = activity;
+        preferences = activity.getSharedPreferences("bluetooth_mouse", Activity.MODE_PRIVATE);
         this.channel = channel;
         BluetoothManager manager = activity.getSystemService(BluetoothManager.class);
         adapter = manager == null ? null : manager.getAdapter();
@@ -75,14 +108,17 @@ final class BluetoothMouse {
 
     private void list(MethodChannel.Result result) {
         try {
-            computers.clear();
+            // While discovery is visible keep already rendered row indices stable.
+            if (current == null) computers.clear();
             if (!adapter.isEnabled()) { result.error("disabled", null, null); return; }
             List<String> names = new ArrayList<>();
             for (BluetoothDevice device : adapter.getBondedDevices()) {
                 BluetoothClass kind = device.getBluetoothClass();
                 if (kind != null && kind.getMajorDeviceClass() != BluetoothClass.Device.Major.COMPUTER
                     && kind.getMajorDeviceClass() != BluetoothClass.Device.Major.UNCATEGORIZED) continue;
-                computers.add(device);
+                if (!computers.contains(device)) computers.add(device);
+            }
+            for (BluetoothDevice device : computers) {
                 String name = device.getName();
                 names.add(name == null ? "Paired device" : name);
             }
@@ -95,6 +131,43 @@ final class BluetoothMouse {
             if (call.method.equals("stop")) { stop(); result.success(null); return; }
             if (adapter == null) { result.error("unsupported", null, null); return; }
             switch (call.method) {
+                case "available":
+                    result.success(available());
+                    return;
+                case "preferred":
+                    result.success(current != null && current.pending == null && current.host != null && preferred(current.host));
+                    return;
+                case "remember":
+                    if (current == null || current.pending != null || current.host == null ||
+                        current.host.getBondState() != BluetoothDevice.BOND_BONDED) {
+                        result.error("disconnected", null, null);
+                        return;
+                    }
+                    if (Boolean.TRUE.equals(call.arguments)) {
+                        preferences.edit().putString("offlinePc", current.host.getAddress()).apply();
+                    } else if (preferred(current.host)) {
+                        preferences.edit().remove("offlinePc").apply();
+                    }
+                    result.success(null);
+                    return;
+                case "connectSaved":
+                    if (current != null || permission != null || !available()) {
+                        result.error("refresh", null, null);
+                        return;
+                    }
+                    for (BluetoothDevice device : adapter.getBondedDevices()) {
+                        if (!preferred(device)) continue;
+                        current = new Session(device, result);
+                        current.start();
+                        return;
+                    }
+                    result.error("refresh", null, null);
+                    return;
+                case "permissions":
+                    activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + activity.getPackageName())));
+                    result.success(null);
+                    return;
                 case "settings":
                     activity.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
                     result.success(null);
@@ -129,15 +202,24 @@ final class BluetoothMouse {
                         current.host = computers.get(index);
                         current.pending = result;
                         timer.postDelayed(current.timeout, 18000);
-                        current.onAppStatusChanged(null, true);
+                        current.connectSelected();
                         return;
                     }
                     current = new Session(computers.get(index), result);
                     current.start();
                     return;
+                case "retryHost":
+                    if (current == null || !current.waitingForWindows) {
+                        result.error("closed", null, null);
+                        return;
+                    }
+                    current.connectSelected();
+                    result.success(null);
+                    return;
                 case "report":
                     byte[] report = (byte[]) call.arguments;
                     if (current == null || current.host == null || current.pending != null || report.length != 4 ||
+                        current.host.getBondState() != BluetoothDevice.BOND_BONDED ||
                         !current.hid.sendReport(current.host, 0, report)) {
                         result.error("disconnected", null, null);
                         return;
@@ -154,6 +236,8 @@ final class BluetoothMouse {
     }
 
     void stop() {
+        if (permission != null) permission.error("closed", null, null);
+        permission = null;
         if (current != null) current.close("closed");
         computers.clear();
     }
@@ -170,6 +254,31 @@ final class BluetoothMouse {
         MethodChannel.Result pending;
         BluetoothHidDevice hid;
         boolean registering;
+        boolean waitingForWindows;
+        final Runnable suggestSetup = this::waitForWindows;
+
+        // A previous phone bond can predate HID registration. Keep the SDP
+        // record alive while Windows installs its mouse driver. No input yet.
+        void waitForWindows() {
+            if (current != this || pending == null || host == null || waitingForWindows) return;
+            waitingForWindows = true;
+            timer.removeCallbacks(timeout);
+            timer.postDelayed(timeout, 120000);
+            channel.invokeMethod("windowsSetup", null);
+        }
+
+        void connectSelected() {
+            if (current != this || host == null || pending == null || hid == null) return;
+            try {
+                if (host.getBondState() != BluetoothDevice.BOND_BONDED) { close("refresh"); return; }
+                int state = hid.getConnectionState(host);
+                if (state == BluetoothProfile.STATE_CONNECTED) onConnectionStateChanged(host, state);
+                else if (state != BluetoothProfile.STATE_CONNECTING && !hid.connect(host)) waitForWindows();
+                if (pending != null && !waitingForWindows) timer.postDelayed(suggestSetup, 6000);
+            } catch (SecurityException e) { close("permission"); }
+            catch (RuntimeException e) { close("unavailable"); }
+        }
+
         final Runnable timeout = () -> close("timeout");
 
         Session(BluetoothDevice host, MethodChannel.Result pending) {
@@ -200,17 +309,15 @@ final class BluetoothMouse {
             if (!registered) { close("unavailable"); return; }
             try {
                 if (host == null) {
-                    if (pending == null) return;
-                    activity.startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120));
+                    if (pending == null || visibility != null) return;
+                    visibility = this;
                     timer.removeCallbacks(timeout);
-                    pending.success(null);
-                    pending = null;
+                    timer.postDelayed(timeout, 60000);
+                    activity.startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120), VISIBILITY);
                     return;
                 }
-                int state = hid.getConnectionState(host);
-                if (state == BluetoothProfile.STATE_CONNECTED) onConnectionStateChanged(host, state);
-                else if (state != BluetoothProfile.STATE_CONNECTING && !hid.connect(host)) close("host-refused");
+                connectSelected();
             } catch (RuntimeException e) { close("unavailable"); }
         }
 
@@ -224,15 +331,27 @@ final class BluetoothMouse {
                 return;
             }
             if (state == BluetoothProfile.STATE_CONNECTED && pending != null) {
+                String name;
+                try {
+                    if (device.getBondState() != BluetoothDevice.BOND_BONDED) { close("refresh"); return; }
+                    name = device.getName();
+                } catch (SecurityException denied) { close("permission"); return; }
                 timer.removeCallbacks(timeout);
-                pending.success(null);
+                timer.removeCallbacks(suggestSetup);
+                waitingForWindows = false;
+                pending.success(name == null ? "Paired PC" : name);
                 pending = null;
-            } else if (state == BluetoothProfile.STATE_DISCONNECTED) close("disconnected");
+            } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                if (pending != null) waitForWindows();
+                else close("disconnected");
+            }
         }
 
         void close(String reason) {
             if (current != this) return;
             current = null;
+            if (visibility == this) visibility = null;
+            timer.removeCallbacks(suggestSetup);
             timer.removeCallbacks(timeout);
             if (hid != null) {
                 if (pending == null && host != null) {
