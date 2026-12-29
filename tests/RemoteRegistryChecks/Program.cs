@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 
+await RelayChecks.Run();
+
 string root = Path.Combine(Path.GetTempPath(), "remotelink-registry-" + Guid.NewGuid().ToString("N"));
 string file = Path.Combine(root, "registry.json");
 Directory.CreateDirectory(root);

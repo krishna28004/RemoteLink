@@ -7,6 +7,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../../remote-signaling/MeteredRelay.cs" Link="MeteredRelay.cs" />
     <Compile Include="../../remote-signaling/DeviceRegistry.cs" Link="DeviceRegistry.cs" />
     <Compile Include="../../remote-signaling/ConnectionMailbox.cs" Link="ConnectionMailbox.cs" />
   </ItemGroup>

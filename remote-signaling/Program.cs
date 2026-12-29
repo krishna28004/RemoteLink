@@ -13,6 +13,9 @@ if (turnSecret is not null && provision == turnSecret)
     throw new InvalidOperationException("Use different provisioning and TURN secrets.");
 if (turnHost is not null && Uri.CheckHostName(turnHost) != UriHostNameType.Dns)
     throw new InvalidOperationException("Configure RemoteLink__TurnHost as a DNS host name.");
+var metered = MeteredRelay.Configure(config["MeteredApp"], config["MeteredSecretKey"], turnHost, provision);
+if (metered != null) builder.Services.AddHostedService(_ => metered);
+bool turnConfigured = turnHost is not null || metered != null;
 bool renderContainer = string.Equals(Environment.GetEnvironmentVariable("RENDER"), "true", StringComparison.OrdinalIgnoreCase);
 string? renderPort = Environment.GetEnvironmentVariable("PORT");
 int listenPort = config.GetValue("SignalingPort", 5090);
@@ -95,8 +98,8 @@ app.UseWebSockets();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGet("/health", () => deviceRegistry.IsPersistenceHealthy
-    ? Results.Ok(new { status = "ready", registry = "ready", turnConfigured = turnHost is not null })
-    : Results.Json(new { status = "unavailable", registry = "unavailable", turnConfigured = turnHost is not null },
+    ? Results.Ok(new { status = "ready", registry = "ready", turnConfigured, managedTurn = metered != null, managedCredentialsReady = metered?.Current(DateTimeOffset.UtcNow) != null })
+    : Results.Json(new { status = "unavailable", registry = "unavailable", turnConfigured, managedTurn = metered != null, managedCredentialsReady = metered?.Current(DateTimeOffset.UtcNow) != null },
         statusCode: StatusCodes.Status503ServiceUnavailable));
 // Record only rejected endpoint categories; never headers, bodies, IDs or secrets.
 app.Use(async (context, next) =>
@@ -264,7 +267,10 @@ app.MapGet("/v1/rooms/{id}/ice", (string id, HttpContext http) => Approved(id, h
                 $"turns:{turnHost}:5349?transport=tcp"
             }, username, credential });
     }
-    return Results.Ok(new { iceServers = servers });
+    var relay = metered?.Current(DateTimeOffset.UtcNow);
+    if (relay != null) servers.Add(relay);
+    http.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(new { iceServers = servers, relayPending = metered != null && relay == null });
 }));
 app.MapPut("/v1/rooms/{id}/description", (string id, Description body, HttpContext http) =>
     Approved(id, http, (room, role) =>
