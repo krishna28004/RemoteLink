@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>Download RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=rc26-guide2"><script src="site.js?v=otp1" defer></script></head>
+<body class="home downloads">
+  <header class="site-header"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="how-it-works.html">How it works</a><a href="support.html">Support</a></nav><a class="header-cta" href="download.html" aria-current="page">Downloads</a></header>
+  <main class="wrap download-main">
+    <div class="download-intro">
+      <h1>Download RemoteLink</h1>
+      <p>Verify your email to download the Windows app and Android controller in one ZIP.</p>
+    </div>
+    <p><a href="account.html">Sign in or manage your account →</a></p>
+    <section class="kit" aria-labelledby="kit-title">
+      <svg class="kit-art" width="62" height="54" viewBox="0 0 64 56" aria-hidden="true">
+        <path fill="currentColor" opacity=".75" d="M3 13V7Q3 2 8 2h15l6 7h27q5 0 5 5v4H3Z"/>
+        <rect y="15" width="64" height="39" rx="5" fill="currentColor"/>
+        <path fill="var(--bg)" d="M29 15h4v3h-4zm4 3h4v3h-4zm-4 3h4v3h-4zm4 3h4v3h-4zm-4 3h4v3h-4zm0 6h8l2 10q0 3-3 3h-6q-3 0-3-3z"/>
+        <rect x="30" y="40" width="6" height="3" rx="1" fill="currentColor"/>
+      </svg>
+      <div><h2 id="kit-title">Windows + Android setup kit</h2><p>Windows x64 · Android APK · Setup guide</p></div>
+      <a id="package-download" aria-disabled="true">
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 16v5h18v-5"/></svg>
+        <span><span id="kit-label">ZIP coming soon</span><small id="kit-version"></small></span>
+      </a>
+    </section>
+    <div class="kit-info">
+      <p id="release-summary" role="status">Public downloads are coming soon. You can explore the setup guide below.</p>
+      <details id="package-details" hidden><summary>Verify download</summary><p id="package-integrity"></p></details>
+    </div>
+    <section id="variants" hidden aria-labelledby="variant-title">
+      <h2 id="variant-title">Choose a kit for a new phone</h2>
+      <p>Release-signed Android APK. It cannot update the debug preview. Keep your existing installation if you already use it.</p>
+      <div class="download-grid">
+        <article class="download-card"><span aria-hidden="true">01</span><div><h3>Windows x64</h3><p>Unsigned PC installer, Android app and pairing guide.</p></div><a id="standard-kit">Windows ZIP</a></article>
+        <article class="download-card"><span aria-hidden="true">02</span><div><h3>Linux · Bluetooth mouse</h3><p>Android app and BlueZ pairing guide. Experimental mouse only, no Linux desktop app.</p></div><a id="linux-kit">Linux ZIP</a></article>
+        <article class="download-card"><span aria-hidden="true">03</span><div><h3>Firewall-friendly · Windows</h3><p>Bluetooth mouse only. No inbound network ports or PC installer. Requires permitted Bluetooth HID.</p></div><a id="firewall-kit">Offline ZIP</a></article>
+      </div>
+    </section>
+    <section aria-labelledby="separate">
+      <h2 id="separate">Individual downloads</h2>
+      <div class="download-grid">
+        <article class="download-card">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/></svg>
+          <div><h3>Windows</h3><p id="windows-version">Windows 10 or 11 · 64-bit</p></div>
+          <a id="windows-download" aria-disabled="true">Coming soon</a>
+          <details id="windows-details" hidden><summary>Publisher and checksum</summary><p id="windows-integrity"></p></details>
+        </article>
+        <article class="download-card">
+          <svg aria-hidden="true" width="29" height="29" viewBox="0 0 32 32" fill="currentColor"><path d="M1 23a15 15 0 0 1 30 0Z"/><path d="m8 11-4-6m20 6 4-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><g fill="var(--surface)"><circle cx="9" cy="17" r="1.6"/><circle cx="23" cy="17" r="1.6"/></g></svg>
+          <div><h3>Android</h3><p id="android-version">For existing preview installations</p></div>
+          <a id="apk-download" hidden>Android APK</a>
+          <a id="play-store-link" hidden aria-disabled="true">Google Play</a>
+          <div class="qr-area" id="play-store-qr" hidden><img id="play-store-qr-image" alt="Install RemoteLink from Google Play"><span>Scan to open Google Play. Pair using the separate QR on your PC.</span></div>
+        </article>
+      </div>
+    </section>
+    <section class="install-help" aria-labelledby="install-title">
+      <div><h2 id="install-title">After downloading</h2><a href="how-it-works.html">Full setup guide →</a></div>
+      <ol>
+        <li><h3>Extract the ZIP</h3><p>On your PC, right-click the ZIP and choose <strong>Extract All</strong>. Open START HERE.txt.</p></li>
+        <li><h3>Install both apps</h3><p>Run the installer on Windows. Transfer the APK to your phone and open it there.</p></li>
+        <li><h3>Pair your phone</h3><p>Use the same Wi-Fi. Select <strong>Pair Device</strong> on your PC, scan the QR in the app and approve matching codes.</p></li>
+      </ol>
+    </section>
+  </main>
+  <footer class="site-footer"><div class="wrap footer-inner"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><p>Developed by Krishna Kumar · Windows + Android</p><nav aria-label="Footer navigation"><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="support.html">Support</a><a href="https://github.com/krishna28004/RemoteLink">GitHub</a></nav></div></footer>
+</body></html>

@@ -1,0 +1,20 @@
+{
+  "status": "pre-release",
+  "windows": {
+    "version": null,
+    "downloadUrl": null,
+    "sha256": null,
+    "authenticodePublisher": null
+  },
+  "android": {
+    "applicationId": "io.github.krishna28004.remotelink_android",
+    "playStoreUrl": null,
+    "version": null,
+    "installQrImage": null
+  },
+  "package": {
+    "version": null,
+    "downloadUrl": null,
+    "sha256": null
+  }
+}

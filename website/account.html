@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>RemoteLink account</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=otp1"><script src="account.js" defer></script></head>
+<body class="home downloads">
+  <header class="site-header"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="how-it-works.html">How it works</a><a href="support.html">Support</a></nav><a class="header-cta" href="download.html">Downloads</a></header>
+  <main class="wrap account">
+    <h1>RemoteLink account</h1>
+    <p id="message" role="status">Checking your session…</p>
+    <form id="login" method="post" hidden>
+      <label>Email address<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
+      <p>We use your email to verify downloads and count distinct accounts. <a href="privacy.html">Privacy details</a></p>
+      <button class="button button-primary">Send code</button>
+    </form>
+    <form id="verify" method="post" hidden>
+      <label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
+      <button class="button button-primary">Verify email</button>
+      <button type="button" id="again">Change email or resend</button>
+    </form>
+    <section id="member" hidden>
+      <p id="kit-warning"></p>
+      <form action="/api/download" method="post" id="get-kit">
+        <button class="button button-primary" name="download" value="zip">Download ZIP</button>
+        <button type="button" id="logout">Sign out</button>
+      </form>
+      <section id="updates" hidden>
+        <h2>Update one device</h2>
+        <p>Choose the device you want to update. Keep the existing app and pairing data. If installation is blocked, stop and contact support.</p>
+        <form method="post" action="/api/download/windows"><button class="button button-primary" id="windows-file">Windows installer</button></form>
+        <form method="post" action="/api/download/android"><button class="button button-primary" id="android-file">Android APK</button></form>
+        <details><summary>File checksums</summary><p id="digests"></p></details>
+      </section>
+      <details><summary>Optional usage reporting</summary>
+        <p>Link one Windows PC for 90 days to count days you connect or use remote controls. No input content is sent. This is optional and separate from pairing.</p>
+        <button id="link">Generate private reporting key</button><button id="unlink">Revoke reporting key</button>
+        <label hidden id="key-label">Paste only in RemoteLink on your own PC under Usage reporting. A new key replaces the old one.<input readonly id="secret"></label>
+      </details>
+      <button id="delete">Delete account</button>
+    </section>
+    <section id="dashboard" hidden>
+      <h2>Owner dashboard</h2>
+      <p>Transfers count completed server sends. Active accounts report a Windows connection or remote input with consent. These counts don’t prove installation.</p>
+      <div id="metrics"></div>
+      <h3>Downloads per verified email</h3>
+      <p>Repeat transfers count separately. An account can appear before its first download.</p>
+      <div class="report-scroll"><table><thead><tr><th>Email</th><th>ZIP</th><th>Windows</th><th>APK</th><th>Total</th></tr></thead><tbody id="people"></tbody></table></div>
+      <button id="prev-page">Previous</button><button id="next-page">Next</button>
+      <h3>Transfers by file and version</h3><div id="versions"></div>
+      <h3>Activity in the last 30 days · UTC</h3><div id="days"></div>
+      <button id="refresh">Refresh counts</button>
+    </section>
+    <noscript>Enable JavaScript to sign in.</noscript>
+  </main>
+  <footer class="site-footer"><div class="wrap footer-inner"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><p>Developed by Krishna Kumar · Windows + Android</p><nav aria-label="Footer navigation"><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="support.html">Support</a><a href="https://github.com/krishna28004/RemoteLink">GitHub</a></nav></div></footer>
+</body></html>

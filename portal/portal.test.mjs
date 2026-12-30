@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomInt,createHash} from 'node:crypto';
+import {once} from 'node:events';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {portal,kit} from './server.mjs';
+import {store} from './store.mjs';
+
+test('account, download and reporting lifecycle with simulated delivery',async t=>{
+  const db=await store(':memory:');
+  const port=randomInt(30000,49000), origin='http://127.0.0.1:'+port;
+  const fixture=join(import.meta.dirname,'package.json');
+  const bytes=await readFile(fixture);
+  await assert.rejects(kit(fixture,'invalid','fixture.zip','1'));
+  const file=await kit(fixture,createHash('sha256').update(bytes).digest('hex'),'fixture.zip','1');
+  let clock=Date.now(), code;
+  const owner='owner@example.org', email='test@example.org';
+  const server=portal({...db,origin,owner,file,now:()=>clock,send:async(to,value)=>{code=value}});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.close(); await db.close()});
+  const call=(path,body,cookie='',source=origin)=>fetch(origin+'/api/'+path,{
+    method:body?'POST':'GET',headers:{cookie,...(source?{origin:source}:{}),
+      'Content-Type':typeof body==='string'?'application/x-www-form-urlencoded':'application/json; charset=utf-8'},
+    body:!body?undefined:typeof body==='string'?body:JSON.stringify(body)});
+  const check=async(promise,status)=>{const r=await promise;assert.equal(r.status,status);return r};
+  const request=async email=>(await (await check(call('send',{email}),200)).json()).id;
+  const signIn=async email=>{
+    const id=await request(email);
+    const response=await check(call('verify',{id,code}),200);
+    await check(call('verify',{id,code}),401);
+    const value=response.headers.get('set-cookie');
+    assert.match(value,/HttpOnly; SameSite=Strict/);
+    return value.split(';')[0];
+  };
+  await check(fetch(origin+'/private/kit.json'),404);
+  await check(fetch(origin+'/local-preview/kit.json'),404);
+  await check(call('download','download=zip'),401);
+  await check(call('send',{email},'','https://other.example'),403);
+  const id=await request(email);
+  await check(call('send',{email}),429);
+  for(let i=0;i<5;i++)await check(call('verify',{id,code:'000000'}),401);
+  await check(call('verify',{id,code}),401);
+  clock+=61000;
+  const expired=await request(email);
+  clock+=301000;
+  await check(call('verify',{id:expired,code}),401);
+  const user=await signIn(email);
+  await check(call('stats',null,user),403);
+  await check(call('downloaders',null,user),403);
+  for (const kind of ['windows','android']) await check(call('download/'+kind,'download=1'),401);
+  await check(call('download','download=zip',user,'https://other.example'),403);
+  const admin=await signIn(owner);
+  const stats=async()=> (await (await check(call('stats',null,admin),200)).json()).counts;
+  assert.deepEqual(await stats(),{verified:2,downloads:0,unique_downloads:0,active:0,today:0});
+  for(let i=0;i<2;i++){
+    const r=await check(call('download','download=zip',user),200);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()),bytes);
+  }
+  for(const offset of [-30,1]){
+    await db.query('INSERT INTO rl_activity(account,day) SELECT id,? FROM rl_accounts WHERE email=?',new Date(clock+offset*86400000).toISOString().slice(0,10),email);
+  }
+  const outside=await (await call('stats',null,admin)).json();
+  assert.equal(outside.counts.active,0);
+  assert.deepEqual(outside.recent,[]);
+  const token=(await (await call('link',{},user)).json()).secret;
+  for(let i=0;i<2;i++)await check(call('activity',{token},'',null),200);
+  await check(call('unlink',{},user),200);
+  await check(call('activity',{token}),401);
+  await check(call('logout',{},user),200);
+  await check(call('download',{},user),401);
+  clock+=61000;
+  const again=await signIn(email.toUpperCase());
+  assert.deepEqual(await stats(),{verified:2,downloads:2,unique_downloads:1,active:1,today:1});
+  const list=await (await call('downloaders',null,admin)).json();
+  assert.equal(list.rows.length,2);
+  assert.deepEqual(list.rows.find(row=>row.email===email),{email,total:2,zip:2,windows:0,android:0});
+  await check(call('delete',{},again),400);
+  await check(call('delete',{confirm:true},again),200);
+  await check(call('download',{},again),401);
+  assert.deepEqual(await stats(),{verified:1,downloads:0,unique_downloads:0,active:0,today:0});
+  clock+=1800000;
+  await check(call('stats',null,admin),401);
+});
+
+test('Brevo IP block is actionable locally, rejects login and permits retry after authorization',async t=>{
+  const {submit}=await import('./brevo.mjs');
+  const origin='http://127.0.0.1:'+randomInt(30000,49000);
+  let blocked=true, attempts=0;
+  const send=()=>submit({BREVO_API_KEY:'test',PORTAL_SENDER:'test@example.org'}, {},async()=>{
+    attempts++;
+    return blocked ? Response.json({message:'We have detected you are using an unrecognised IP address 192.0.2.1. If you performed this action ...'},{status:401}) : Response.json({messageId:'test'},{status:201});
+  });
+  const server=portal({origin,send});
+  server.listen(Number(new URL(origin).port),'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const request=()=>fetch(origin+'/api/send',{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({email:'test@example.org'})});
+  const failure=await request();
+  assert.equal(failure.status,503);
+  assert.deepEqual(await failure.json(),{error:'ip_blocked'});
+  assert.equal(failure.headers.has('set-cookie'),false);
+  blocked=false;
+  assert.equal((await request()).status,200);
+  const limited=await request();
+  assert.equal(limited.status,429);
+  assert.ok(Number(limited.headers.get('Retry-After'))>0);
+  assert.equal(attempts,2);
+});
+
+test('owner preview blocks other addresses and every download',async t=>{
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port;
+  const owner='owner@example.org';
+  let sent=0;
+  const server=portal({preview:true,origin,owner,send:async()=>{sent++}});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const post=(path,email)=>fetch(origin+'/api/'+path,{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({email})});
+  assert.equal((await post('send','someone@example.org')).status,403);
+  assert.equal(sent,0);
+  assert.equal((await post('send',owner)).status,200);
+  assert.equal(sent,1);
+  for(const path of ['download','download/android','download/windows','download/standard'])assert.equal((await post(path,owner)).status,404);
+  assert.deepEqual(await (await fetch(origin+'/api/kit')).json(),{available:false});
+});

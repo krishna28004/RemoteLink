@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="RemoteLink help and troubleshooting."><title>Help and support — RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=rc26-help2"><script defer src="support.js"></script></head>
+<body class="home help-page"><header class="site-header"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="how-it-works.html">How it works</a><a href="support.html" aria-current="page">Support</a></nav><a class="header-cta" href="download.html">Downloads</a></header>
+<main class="wrap help-center">
+  <div class="help-head">
+    <div>
+      <h1>How can we help?</h1>
+      <label class="help-search" hidden>
+        <svg width="21" height="21" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" placeholder="Search help topics" aria-label="Search help topics" maxlength="120" autocomplete="off">
+        <kbd aria-hidden="true">/</kbd>
+      </label>
+    </div>
+    <svg class="help-art" width="340" height="164" viewBox="0 0 340 164" aria-hidden="true">
+      <path fill="currentColor" opacity=".09" d="M2 150Q9 68 96 77T217 24Q310-4 306 92Q338 106 339 150Z"/>
+      <g stroke="var(--device)" stroke-width="5" stroke-linejoin="round">
+        <path fill="var(--panel)" d="M65 145 71 55Q71 48 78 48H223Q230 48 230 55L225 145Z"/>
+        <rect x="255" y="67" width="49" height="88" rx="8" fill="var(--bg)" transform="rotate(3 280 111)"/>
+      </g>
+      <path fill="currentColor" d="M45 144H242Q242 157 229 157H58Q45 157 45 144Z"/>
+      <path fill="var(--panel)" d="M125 144h40q0 5 5 5h30q5 0 5-5"/>
+      <path fill="currentColor" stroke="var(--bg)" stroke-width="4" d="M119 85C76 41 123 4 165 5C246 6 243 104 155 95L111 113Z"/>
+      <path fill="none" stroke-width="9" stroke-linecap="round" stroke="var(--bg)" d="M149 36C151 17 190 22 176 44Q163 53 163 59M163 73v.2"/>
+      <circle cx="280" cy="112" r="15" fill="#15965c"/>
+      <path stroke="white" stroke-width="3" fill="none" d="m272 111 6 6 10-11"/>
+      <path stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M87 19 79 11M95 13 93 4M80 29 69 27M315 67 323 59M318 76 329 75"/>
+    </svg>
+  </div>
+  <div class="help-layout">
+    <aside aria-label="Help navigation">
+      <div id="topics" hidden>
+        <h2>Browse topics</h2>
+        <button type="button" data-filter="all" aria-pressed="true"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>All topics</button>
+        <button type="button" data-filter="install" aria-pressed="false"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 16v5h18v-5"/></svg>Installation</button>
+        <button type="button" data-filter="pair" aria-pressed="false"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14l4-4m-5 1-4 4a4 4 0 0 0 6 6l4-4m0-4 4-4a4 4 0 0 0-6-6L9 7"/></svg>Pairing</button>
+        <button type="button" data-filter="connect" aria-pressed="false"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8q10-9 20 0M6 12q6-6 12 0M9 16q3-3 6 0M12 20h.1"/></svg>Connection</button>
+        <button type="button" data-filter="screen" aria-pressed="false"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20v14H2zM12 17v4m-5 0h10"/></svg>Screen sharing</button>
+      </div>
+      <a href="how-it-works.html">Setup guide →</a>
+    </aside>
+    <div id="answers">
+      <p id="help-count" role="status"></p>
+      <button id="help-reset" hidden>Clear search and filters</button>
+      <section>
+        <h2>Troubleshooting</h2>
+        <details data-topic="connect" open>
+          <summary>My phone says “PC unavailable”</summary>
+          <ol>
+            <li>Wake your PC. Open RemoteLink from Start and look for its icon near the Windows clock.</li>
+            <li>Join the same Wi-Fi on both devices. Your PC can also use Ethernet on the same router.</li>
+            <li>On your phone, choose your saved PC and tap <strong>Reconnect</strong>. For a new PC, follow the <a href="how-it-works.html">pairing guide</a>.</li>
+          </ol>
+        </details>
+        <details data-topic="pair">
+          <summary>I can’t scan the QR code</summary>
+          <ol>
+            <li>Right-click RemoteLink near the Windows clock and select <strong>Pair Device</strong> for a fresh code.</li>
+            <li>In RemoteLink on Android, tap <strong>Scan PC QR code</strong>. Allow camera access and fit the entire code inside the frame.</li>
+            <li>Compare the codes on both screens. Approve on Windows only if they match. Otherwise, cancel the request.</li>
+          </ol>
+        </details>
+        <details data-topic="connect">
+          <summary>Wi-Fi works, but mobile data doesn’t</summary>
+          <ol>
+            <li>Check that your phone can open a webpage with Wi-Fi off. Your PC also needs internet.</li>
+            <li>Check the Windows tray for <strong>Remote access: online</strong>. Keep your PC awake with RemoteLink running.</li>
+            <li>Retry your saved PC. If it still fails, open <strong>Connection diagnostics</strong> on Android and note the first failed step. Some networks block remote connections. Try your home Wi-Fi again.</li>
+          </ol>
+        </details>
+        <details data-topic="install">
+          <summary>Android says “App not installed” or Play Protect blocks the APK</summary>
+          <p>Stop if Play Protect blocks the app. Keep protection enabled. If an update fails, keep the installed app and its data to preserve pairing. Check available storage and confirm you have the correct APK from <a href="download.html">Downloads</a>. An update signed with a different key won’t install over your current app.</p>
+        </details>
+        <details data-topic="install">
+          <summary>Windows blocked the installer</summary>
+          <p>Leave Windows security enabled and close the warning. The private preview installer is unsigned. Wait for a signed installer on the <a href="download.html">Downloads page</a>.</p>
+        </details>
+        <details data-topic="screen">
+          <summary>I can move the mouse but can’t see the desktop</summary>
+          <ol>
+            <li>Keep your PC awake and unlocked. Check Windows for a screen sharing request.</li>
+            <li>Choose the screen you want to share and approve it on the PC.</li>
+            <li>If the picture stays blank, stop sharing and retry on the same Wi-Fi. Screen sharing is experimental. You can still use the touchpad.</li>
+          </ol>
+        </details>
+      </section>
+      <section>
+        <h2>Frequently asked questions</h2>
+        <details data-topic="install"><summary>Which files do I need?</summary><p>Get the complete ZIP on a Windows 10 or 11 PC (64-bit). Right-click it and choose <strong>Extract All</strong>. Run the Windows installer on your PC and transfer the APK to your Android phone. The included START HERE.txt walks you through setup.</p></details>
+        <details data-topic="pair"><summary>Do I need to pair again after a restart?</summary><p>Usually no. Sign in to Windows, open RemoteLink and select the saved PC on your phone. If the PC is missing, check <strong>Connection diagnostics</strong> for storage issues. Avoid clearing app data or uninstalling. If access was revoked, the PC owner must approve a new pairing.</p></details>
+        <details data-topic="connect"><summary>Can I use RemoteLink without internet?</summary><p>For local control, connect your phone and PC to the same home router. If there’s no Wi-Fi, try <strong>Bluetooth mouse</strong> on supported devices. This uses separate Bluetooth pairing and provides mouse controls only.</p></details>
+        <details data-topic="screen"><summary>Why does screen sharing pause after one minute?</summary><p>On mobile data, video pauses after one minute to save data. Connect both devices to the same Wi-Fi and resume sharing. Mouse and keyboard controls can continue while video is paused.</p></details>
+      </section>
+    </div>
+  </div>
+  <section class="help-report">
+    <div><h2>Still stuck?</h2><p>GitHub reports are public. Include your app version, what you tried and the error message. Leave out QR codes, passwords, tokens, device IDs, IP addresses and private screenshots.</p></div>
+    <div class="help-contact"><a class="button button-primary" href="mailto:krkumar3853@gmail.com">Email support</a><a href="https://github.com/krishna28004/RemoteLink/issues">Report a public bug ↗</a></div>
+  </section>
+</main>
+<footer class="site-footer"><div class="wrap footer-inner"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><p>Developed by Krishna Kumar · Windows + Android</p><nav aria-label="Footer navigation"><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="support.html">Support</a><a href="https://github.com/krishna28004/RemoteLink">GitHub</a></nav></div></footer></body></html>
