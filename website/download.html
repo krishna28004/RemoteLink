@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>Download RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=rc26-guide2"><script src="site.js?v=network28" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>Download RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=rc26-guide2"><script src="site.js?v=testers1" defer></script></head>
 <body class="home downloads">
   <header class="site-header"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="how-it-works.html">How it works</a><a href="support.html">Support</a></nav><a class="header-cta" href="download.html" aria-current="page">Downloads</a></header>
   <main class="wrap download-main">
@@ -31,8 +31,8 @@
       <p>Release-signed Android APK. Existing debug previews cannot be updated with this signing key.</p>
       <div class="download-grid">
         <article class="download-card"><span aria-hidden="true">01</span><div><h3>Windows x64</h3><p>Unsigned PC installer, Android app and pairing guide.</p></div><a id="standard-kit">Windows ZIP</a></article>
-        <article class="download-card"><span aria-hidden="true">02</span><div><h3>Linux · Bluetooth mouse</h3><p>Android app and BlueZ pairing guide. Experimental mouse only, no Linux desktop app.</p></div><a id="linux-kit">Linux ZIP</a></article>
-        <article class="download-card"><span aria-hidden="true">03</span><div><h3>Firewall-friendly · Windows</h3><p>Full Windows companion and Android app. Remote access requires permitted outbound signaling and WebRTC traffic.</p></div><a id="firewall-kit">Windows Network ZIP</a></article>
+        <article class="download-card"><span aria-hidden="true">02</span><div><h3>Linux LAN · v1 test</h3><p>Desktop receiver + Android APK. Same LAN only. Requires ASP.NET Core 10, GTK 3, Secret Service and an XDG RemoteDesktop portal. No screen sharing. Physical testing pending.</p></div><a id="linux-kit">Linux test ZIP</a></article>
+        <article class="download-card"><span aria-hidden="true">03</span><div><h3>Windows · Network setup</h3><p>Full Windows companion and Android app. Remote access requires permitted outbound signaling and WebRTC traffic.</p></div><a id="firewall-kit">Windows Network ZIP</a></article>
       </div>
     </section>
     <section hidden aria-labelledby="separate">
@@ -53,8 +53,13 @@
         </article>
       </div>
     </section>
+    <section aria-labelledby="linux-help">
+      <h2 id="linux-help">Testing on Linux</h2>
+      <p>Extract the ZIP and read START HERE.txt for dependencies. From a regular desktop terminal in the extracted folder, run <code>sh start.sh</code>. Allow keyboard and mouse access, type <code>pair</code>, scan the QR and compare both codes before approving.</p>
+      <p>Test pointer movement, typing and slide controls. <a href="mailto:krkumar3853@gmail.com?subject=Linux%20v1%20feedback">Send feedback</a> with your distribution, desktop and what happened. Keep codes and keys private.</p>
+    </section>
     <section class="install-help" aria-labelledby="install-title">
-      <div><h2 id="install-title">After downloading</h2><a href="how-it-works.html">Full setup guide →</a></div>
+      <div><h2 id="install-title">Windows setup</h2><a href="how-it-works.html">Full setup guide →</a></div>
       <ol>
         <li><h3>Extract the ZIP</h3><p>On your PC, right-click the ZIP and choose <strong>Extract All</strong>. Open START HERE.txt.</p></li>
         <li><h3>Install both apps</h3><p>Run the installer on Windows. Transfer the APK to your phone and open it there.</p></li>

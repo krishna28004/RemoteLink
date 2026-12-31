@@ -30,15 +30,15 @@
         <details><summary>File checksums</summary><p id="digests"></p></details>
       </section>
       <details><summary>Optional usage reporting</summary>
-        <p>Link one Windows PC for 90 days to count days you connect or use remote controls. No input content is sent. This is optional and separate from pairing.</p>
+        <p>Link one supported Windows or Linux PC for 90 days to count days you connect or use remote controls. No input content is sent. This is optional and separate from pairing.</p>
         <button id="link">Generate private reporting key</button><button id="unlink">Revoke reporting key</button>
-        <label hidden id="key-label">Paste only in RemoteLink on your own PC under Usage reporting. A new key replaces the old one.<input readonly id="secret"></label>
+        <label hidden id="key-label">On Linux run python3 reporting.py in the extracted folder. On supported Windows builds use Usage reporting. Paste only on your own PC. A new key replaces the old one.<input readonly id="secret"></label>
       </details>
       <button id="delete">Delete account</button>
     </section>
     <section id="dashboard" hidden>
       <h2>Owner dashboard</h2>
-      <p>Transfers count completed server sends. Active accounts report a Windows connection or remote input with consent. These counts don’t prove installation.</p>
+      <p>Transfers count completed server sends. Active accounts report a supported Windows connection or remote input on Windows or Linux with consent. These counts don’t prove installation.</p>
       <div id="metrics"></div>
       <h3>Downloads per verified email</h3>
       <p>Repeat transfers count separately. An account can appear before its first download.</p>

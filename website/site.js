@@ -15,24 +15,24 @@ async function configureDownloads() {
     if (!response.ok) throw Error('Release metadata unavailable');
     const release = await response.json();
     if (release.publicDownloads) {
-      const links = release.publicDownloads;
-      const base = 'https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-';
-      for (const id of ['standard','linux','firewall']) {
-        const a = document.querySelector('#'+id+'-kit');
-        if (a && links[id] === base+id+'.zip') a.href = links[id];
-        if (id === 'firewall' && a) a.href = 'https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip';
+      const urls = release.publicDownloads;
+      const verified = release.requireLogin === true;
+      for (const id of ['standard', 'linux', 'firewall']) {
+        const url = new URL(urls[id]);
+        if (url.origin !== 'https://github.com' ||
+            !/^\/krishna28004\/RemoteLink\/releases\/download\/[a-z0-9-]+\/RemoteLink-[a-zA-Z0-9-]+\.zip$/.test(url.pathname)) continue;
+        const target = verified ? 'account.html?kit=' + id : url.href;
+        const link = document.querySelector('#' + id + '-kit');
+        if (link) link.href = target;
+        const primary = document.querySelector('#package-download');
+        if (primary && id === 'standard') {
+          primary.href = target;
+          primary.removeAttribute('aria-disabled');
+        }
       }
-      const hero = document.querySelector('#hero-download');
-      const bundle = document.querySelector('#package-download');
-      for (const a of [hero,bundle]) if (a && links.standard === base+'standard.zip') {
-        a.href = links.standard;
-        a.removeAttribute('aria-disabled');
-        a.textContent = 'Download Windows ZIP';
-      }
-      const variants = document.querySelector('#variants');
-      if (variants) variants.hidden = false;
       const summary = document.querySelector('#release-summary');
-      if (summary) summary.textContent = 'RC28 preview · Windows installer is unsigned. Linux and offline kits support Bluetooth mouse only.';
+      if (summary) summary.textContent = (verified ? 'Verify your email once per session. ' : '') +
+        'Test builds. Windows installers are unsigned. Keep security protections on.';
       return;
     }
     const releasePublished = release.status === 'published';

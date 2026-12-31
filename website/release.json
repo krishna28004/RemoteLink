@@ -19,7 +19,7 @@
   },
   "publicDownloads": {
     "standard": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-standard.zip",
-    "linux": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-linux.zip",
-    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-firewall.zip"
+    "linux": "https://github.com/krishna28004/RemoteLink/releases/download/linux-v1-test/RemoteLink-Linux-v1-test.zip",
+    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip"
   }
 }

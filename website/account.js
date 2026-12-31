@@ -79,15 +79,16 @@ async function start(){
   el('get-kit').querySelector('button').textContent='Download ZIP · '+kit.version;
   const id=new URLSearchParams(location.search).get('kit');
   if(id){
-    const label={standard:'Windows x64',linux:'Linux Bluetooth mouse',firewall:'Windows Bluetooth mouse'};
+    const label={standard:'Windows x64',linux:'Linux LAN v1 test',firewall:'Windows Network'};
     const form=el('get-kit');
     form.querySelector('button').hidden=true;
     el('kit-warning').textContent='Requested kit unavailable.';
     if(!Object.hasOwn(label,id)||!kit.variants?.[id])return;
+    if(session.admin)await stats();
     form.action='/api/download/'+id;
     form.querySelector('button').textContent='Download '+label[id]+' ZIP';
     form.querySelector('button').hidden=false;
-    el('kit-warning').textContent='New Android installs only. '+(id==='standard'?'Windows installer unsigned. ':'Experimental mouse only. ')+'Stop if installation is blocked.';
+    el('kit-warning').textContent='New Android installs only. '+(id==='linux'?'Experimental Linux LAN receiver. No video or remote WebRTC. ':'Windows installer unsigned. ')+'Stop if installation is blocked.';
     const hash=document.createElement('code');
     hash.textContent=' SHA-256 '+kit.variants[id].sha256.match(/.{8}/g).join(' ');
     el('kit-warning').append(hash);
