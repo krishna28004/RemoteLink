@@ -16,5 +16,10 @@
     "version": null,
     "downloadUrl": null,
     "sha256": null
+  },
+  "publicDownloads": {
+    "standard": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-standard.zip",
+    "linux": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-linux.zip",
+    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-firewall.zip"
   }
 }

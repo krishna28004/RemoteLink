@@ -14,6 +14,26 @@ async function configureDownloads() {
     const response = await fetch('release.json', { cache: 'no-store' });
     if (!response.ok) throw Error('Release metadata unavailable');
     const release = await response.json();
+    if (release.publicDownloads) {
+      const links = release.publicDownloads;
+      const base = 'https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-';
+      for (const id of ['standard','linux','firewall']) {
+        const a = document.querySelector('#'+id+'-kit');
+        if (a && links[id] === base+id+'.zip') a.href = links[id];
+      }
+      const hero = document.querySelector('#hero-download');
+      const bundle = document.querySelector('#package-download');
+      for (const a of [hero,bundle]) if (a && links.standard === base+'standard.zip') {
+        a.href = links.standard;
+        a.removeAttribute('aria-disabled');
+        a.textContent = 'Download Windows ZIP';
+      }
+      const variants = document.querySelector('#variants');
+      if (variants) variants.hidden = false;
+      const summary = document.querySelector('#release-summary');
+      if (summary) summary.textContent = 'RC28 preview · Windows installer is unsigned. Linux and offline kits support Bluetooth mouse only.';
+      return;
+    }
     const releasePublished = release.status === 'published';
     const preview = release.status === 'pre-release' ? await localKit() : null;
     const bundle = preview || release.package || {};
