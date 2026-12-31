@@ -1,12 +1,32 @@
 const el=id=>document.getElementById(id);
 const tell=value=>el('result').textContent=value;
+// Shared hosting can exhaust GitHub's unauthenticated request quota.
+async function publicCounts(){
+  const get=async url=>{
+    const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
+    if(!response.ok)throw Error();
+    return response.json();
+  };
+  const [release,rows]=await Promise.all([
+    get('/release.json'),get('https://api.github.com/repos/krishna28004/RemoteLink/releases?per_page=100')
+  ]);
+  const assets=rows.flatMap(row=>row.assets);
+  const result={};
+  for(const id of ['standard','firewall','linux']){
+    const count=assets.find(a=>a.browser_download_url===release.publicDownloads[id])?.download_count;
+    if(!Number.isSafeInteger(count)||count<0)throw Error();
+    result[id]=count;
+  }
+  return result;
+}
 async function showStats(){
   let data={};
   try{
     const response=await fetch('/api/summary',{cache:'no-store'});
     if(response.ok)data=await response.json();
   }catch{}
-  const d=data.downloads;
+  let d=data.downloads;
+  if(!d)d=await publicCounts().catch(()=>null);
   el('total').textContent=d?(d.standard+d.firewall+d.linux)+' ZIP downloads':'Download count unavailable';
   if(d)el('split').textContent='Windows '+d.standard+' · Windows Network '+d.firewall+' · Linux '+d.linux;
   el('active').textContent=data.active==null?'Activity count unavailable':data.active+' active reporting keys';

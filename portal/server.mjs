@@ -58,6 +58,9 @@ export function portal({query, origin, owner, send, file, testers=false, preview
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','same-origin');
     res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    if(req.url.split('?')[0]==='/stats.html'){
+      res.setHeader('Content-Security-Policy',res.getHeader('Content-Security-Policy')+"; connect-src 'self' https://api.github.com");
+    }
     const json=(status,value={})=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value))};
     try {
       if(testers && req.url==='/api/health' && req.method==='GET')return json(200,{testers:true,mailReady:!!send});
