@@ -14,13 +14,16 @@ async function configureDownloads() {
     const response = await fetch('release.json', { cache: 'no-store' });
     if (!response.ok) throw Error('Release metadata unavailable');
     const release = await response.json();
-    if (release.publicDownloads) {
+    if (release.publicDownloads || release.requireLogin === true) {
       const urls = release.publicDownloads;
       const verified = release.requireLogin === true;
       for (const id of ['standard', 'linux', 'firewall']) {
-        const url = new URL(urls[id]);
-        if (url.origin !== 'https://github.com' ||
-            !/^\/krishna28004\/RemoteLink\/releases\/download\/[a-z0-9-]+\/RemoteLink-[a-zA-Z0-9-]+\.zip$/.test(url.pathname)) continue;
+        if (verified) {
+          if (!release.kits?.includes(id)) continue;
+        }
+        const url = verified ? null : new URL(urls[id]);
+        if (!verified && (url.origin !== 'https://github.com' ||
+            !/^\/krishna28004\/RemoteLink\/releases\/download\/[a-z0-9-]+\/RemoteLink-[a-zA-Z0-9-]+\.zip$/.test(url.pathname))) continue;
         const target = verified ? 'account.html?kit=' + id : url.href;
         const link = document.querySelector('#' + id + '-kit');
         if (link) link.href = target;

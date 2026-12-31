@@ -39,3 +39,34 @@ test('owner metrics and ordinary account isolation in Chrome',async t=>{
     await page.close();
   }
 });
+
+test('tester chooser keeps the selected ZIP across sign-in in Chrome',async t=>{
+  const db=await store(':memory:');
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port;
+  const variants={};
+  for(const id of ['standard','linux','firewall']){
+    variants[id]={filename:id+'.zip',version:'v1',sha256:'a'.repeat(64),bytes:1};
+  }
+  let code;
+  const server=portal({...db,origin,owner:'owner@example.org',testers:true,variants,file:variants.standard,send:async(_,c)=>{code=c}});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.close();await db.close()});
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(6000);
+  for(const id of ['linux','standard','firewall']){
+    await page.goto(origin+'/download.html');
+    await page.locator('#'+id+'-kit[href]').click();
+    await page.waitForURL(origin+'/account.html?kit='+id);
+    if(id==='linux'){
+      await page.locator('[name=email]').fill('tester@example.org');
+      await page.locator('#login button').click();
+      await page.locator('[name=code]').waitFor();
+      await page.locator('[name=code]').fill(code);
+      await page.locator('#verify button').first().click();
+    }
+    await page.locator('#get-kit[action="/api/download/'+id+'"] button[name=download]').waitFor();
+  }
+});

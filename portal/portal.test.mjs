@@ -125,3 +125,43 @@ test('owner preview blocks other addresses and every download',async t=>{
   for(const path of ['download','download/android','download/windows','download/standard'])assert.equal((await post(path,owner)).status,404);
   assert.deepEqual(await (await fetch(origin+'/api/kit')).json(),{available:false});
 });
+
+test('tester kits require OTP and count only verified transfers',async t=>{
+  const {cachedKit}=await import('./kits.mjs');
+  const {mkdtemp,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const dir=await mkdtemp(join(tmpdir(),'rl-kits-test-'));
+  const db=await store(':memory:');
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port;
+  let code,requests=0;
+  const variants={};
+  for(const id of ['standard','firewall','linux']){
+    variants[id]=cachedKit('fixture',{filename:id+'.zip',bytes:id.length,version:'v1',sha256:createHash('sha256').update(id).digest('hex')},
+      join(dir,id),async()=>new Response(++requests===1?id.toUpperCase():id));
+  }
+  const server=portal({...db,origin,owner:'owner@example.org',testers:true,variants,file:variants.standard,send:async(_,c)=>{code=c}});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.close();await db.close();await rm(dir,{recursive:true,force:true})});
+  const release=await (await fetch(origin+'/release.json')).json();
+  assert.equal(release.requireLogin,true);
+  assert.equal(release.publicDownloads,undefined);
+  let cookie='';
+  const post=(endpoint,data={})=>fetch(origin+'/api/'+endpoint,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(data)});
+  for(const id of release.kits)assert.equal((await post('download/'+id)).status,401);
+  assert.equal(requests,0);
+  const {id}=await (await post('send',{email:'tester@example.org'})).json();
+  cookie=(await post('verify',{id,code})).headers.get('set-cookie').split(';')[0];
+  assert.equal((await post('download/linux')).status,503);
+  for(const kind of [...release.kits,'linux']){
+    const response=await post('download/'+kind);
+    assert.equal(response.status,200);
+    assert.equal(await response.text(),kind);
+  }
+  assert.equal(requests,4);
+  // The client can receive the last byte before the server completes its insert.
+  const deadline=Date.now()+2000;
+  while((await db.query('SELECT id FROM rl_downloads')).length<4 && Date.now()<deadline)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual((await db.query('SELECT kind FROM rl_downloads ORDER BY kind')).map(r=>r.kind),['firewall','linux','linux','standard']);
+});

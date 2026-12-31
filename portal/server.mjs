@@ -1,3 +1,4 @@
+import {testerKits} from './kits.mjs';
 import {sendCode,BrevoError} from './brevo.mjs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
@@ -36,7 +37,7 @@ export async function loadVariants(folder,version){
   return variants;
 }
 
-export function portal({query, origin, owner, send, file, preview=false, variants={}, updates={}, now=Date.now, daily=250}) {
+export function portal({query, origin, owner, send, file, testers=false, preview=false, variants={}, updates={}, now=Date.now, daily=250}) {
   const pending=new Set();
   const sessions=new Map(), codes=new Map(), limits=new Map();
   const secure=origin.startsWith('https:');
@@ -57,6 +58,7 @@ export function portal({query, origin, owner, send, file, preview=false, variant
     res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const json=(status,value={})=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value))};
     try {
+      if(testers && req.url==='/api/health' && req.method==='GET')return json(200,{testers:true,mailReady:!!send});
       if(preview && req.url==='/api/health' && req.method==='GET')return json(200,{preview:true,mailReady:!!send});
       if(req.headers.host!==new URL(origin).host) return json(403);
       const path=req.url.split('?')[0];
@@ -68,6 +70,7 @@ export function portal({query, origin, owner, send, file, preview=false, variant
         if(post || !pages.test(name)) return json(404);
         const bytes=await readFile(join(site,name)).catch(()=>null);
         if(!bytes) return json(404);
+        if(testers && name==='/release.json')return json(200,{status:'pre-release',requireLogin:true,kits:Object.keys(variants)});
         res.setHeader('Content-Type',types[extname(name)]);
         return res.end(bytes);
       }
@@ -189,8 +192,14 @@ export function portal({query, origin, owner, send, file, preview=false, variant
         const artifact=kind==='zip'?file:variants[kind]??updates[kind];
         if(!artifact)return json(404);
         if(!allow('file:'+user.id,5,10*minute))return json(429);
+        const source=artifact.stream ? await artifact.stream() : createReadStream(artifact.path);
+        if(res.destroyed || sessions.get(key)!==user || user.until<=now()){
+          source.destroy();
+          if(!res.destroyed) return json(401);
+          return;
+        }
         res.writeHead(200,{'Content-Type':artifact.filename.endsWith('.zip')?'application/zip':'application/octet-stream','Content-Disposition':'attachment; filename="'+artifact.filename+'"','Content-Length':artifact.bytes});
-        await pipeline(artifact.stream ? await artifact.stream() : createReadStream(artifact.path),res);
+        await pipeline(source,res);
         if(res.writableFinished) await query('INSERT INTO rl_downloads(id,account,version,sent,kind) VALUES(?,?,?,?,?)',token(),user.id,artifact.version,now(),kind);
         return;
       }
@@ -220,11 +229,14 @@ if(import.meta.main) {
   const local=origin==='http://127.0.0.1:8082';
   const owner=(env.PORTAL_ADMIN||'').trim().toLowerCase();
   const send=env.BREVO_API_KEY && env.PORTAL_SENDER ? (email,code)=>sendCode(env,email,code) : null;
-  if(preview){
+  const testers=env.PORTAL_MODE==='testers';
+  if(preview || testers){
     if(local || !origin.startsWith('https://') || new URL(origin).origin!==origin)throw Error('Set HTTPS portal origin');
     const ready=!!(owner && send && env.PORTAL_DATABASE_URL);
+    if(testers && !ready)throw Error('Tester login requires mail, owner and database');
+    const variants=testers?await testerKits(JSON.parse(await readFile(join(site,'release.json'),'utf8')).publicDownloads):{};
     const db=ready?await store(null,env.PORTAL_DATABASE_URL):{};
-    portal({...db,origin,owner,preview,send:ready?send:null}).listen(Number(env.PORT||8082),'0.0.0.0');
+    portal({...db,origin,owner,preview,testers,variants,file:variants.standard,send:ready?send:null}).listen(Number(env.PORT||8082),'0.0.0.0');
   } else {
   if(!local && (!origin.startsWith('https://') || new URL(origin).origin!==origin || !owner || !env.PORTAL_DATABASE_URL || !send))
     throw Error('Missing production configuration');
