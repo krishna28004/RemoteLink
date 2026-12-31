@@ -20,6 +20,7 @@ async function configureDownloads() {
       for (const id of ['standard','linux','firewall']) {
         const a = document.querySelector('#'+id+'-kit');
         if (a && links[id] === base+id+'.zip') a.href = links[id];
+        if (id === 'firewall' && a) a.href = 'https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip';
       }
       const hero = document.querySelector('#hero-download');
       const bundle = document.querySelector('#package-download');
