@@ -1,3 +1,4 @@
+import {summary} from './summary.mjs';
 import {testerKits} from './kits.mjs';
 import {sendCode,BrevoError} from './brevo.mjs';
 import { createServer } from 'node:http';
@@ -38,6 +39,7 @@ export async function loadVariants(folder,version){
 }
 
 export function portal({query, origin, owner, send, file, testers=false, preview=false, variants={}, updates={}, now=Date.now, daily=250}) {
+  const publicSummary=summary(query,now);
   const pending=new Set();
   const sessions=new Map(), codes=new Map(), limits=new Map();
   const secure=origin.startsWith('https:');
@@ -111,6 +113,24 @@ export function portal({query, origin, owner, send, file, testers=false, preview
           publicData[platform]={version:item.version,build:item.build,sha256:item.sha256,bytes:item.bytes};
         }
         return json(200,publicData);
+      }
+      if(preview && path==='/api/summary' && !post)return json(200,await publicSummary());
+      if(preview && query && path==='/api/usage-key' && post){
+        if(data.consent!==true)return json(400);
+        if(!allow('opt:'+ip,10,minute)||!allow('opt-total',500,1440*minute))return json(429);
+        const secret=token();
+        await query('INSERT INTO rl_opt_in(digest,expires) VALUES(?,?)',hash(secret),now()+90*86400000);
+        return json(200,{secret});
+      }
+      if(preview && query && post && (path==='/api/activity'||path==='/api/forget-key')){
+        if(typeof data.token!=='string'||!/^[a-f0-9]{64}$/.test(data.token))return json(401);
+        const digest=hash(data.token);
+        if(path==='/api/forget-key'){
+          await query('DELETE FROM rl_opt_in WHERE digest=?',digest);
+          return json(200);
+        }
+        const rows=await query('UPDATE rl_opt_in SET last_day=? WHERE digest=? AND expires>? RETURNING last_day',day(now()),digest,now());
+        return json(rows.length?200:401);
       }
       if(preview && path==='/api/kit'&&!post)return json(200,{available:false});
       if(preview && (path.startsWith('/api/download/') || path==='/api/download' || path==='/api/activity'))return json(404);
@@ -235,7 +255,7 @@ if(import.meta.main) {
     const ready=!!(owner && send && env.PORTAL_DATABASE_URL);
     if(testers && !ready)throw Error('Tester login requires mail, owner and database');
     const variants=testers?await testerKits(JSON.parse(await readFile(join(site,'release.json'),'utf8')).publicDownloads):{};
-    const db=ready?await store(null,env.PORTAL_DATABASE_URL):{};
+    const db=env.PORTAL_DATABASE_URL?await store(null,env.PORTAL_DATABASE_URL):{};
     portal({...db,origin,owner,preview,testers,variants,file:variants.standard,send:ready?send:null}).listen(Number(env.PORT||8082),'0.0.0.0');
   } else {
   if(!local && (!origin.startsWith('https://') || new URL(origin).origin!==origin || !owner || !env.PORTAL_DATABASE_URL || !send))

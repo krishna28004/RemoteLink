@@ -165,3 +165,44 @@ test('tester kits require OTP and count only verified transfers',async t=>{
     await new Promise(resolve=>setTimeout(resolve,10));
   assert.deepEqual((await db.query('SELECT kind FROM rl_downloads ORDER BY kind')).map(r=>r.kind),['firewall','linux','linux','standard']);
 });
+
+test('optional keys count only reported use, expire and can be erased without creating accounts',async t=>{
+  const {summary,zipCounts}=await import('./summary.mjs');
+  const db=await store(':memory:');
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port;
+  let time=Date.now();
+  const server=portal({...db,origin,preview:true,now:()=>time});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.close();await db.close()});
+  const post=(path,data,source=origin)=>fetch(origin+'/api/'+path,{method:'POST',headers:{...(source?{origin:source}:{}),'content-type':'application/json'},body:JSON.stringify(data)});
+  const urls={standard:'a',linux:'b',firewall:'c'};
+  let hits=0;
+  const load=()=>zipCounts(urls,async()=>{
+    hits++;
+    return Response.json([{assets:['a','b','c','d'].map((url,i)=>({browser_download_url:url,download_count:i+1}))}]);
+  });
+  const stats=summary(db.query,()=>time,load);
+  assert.equal((await post('usage-key',{})).status,400);
+  assert.equal((await post('usage-key',{consent:true},null)).status,403);
+  const key=async()=> (await (await post('usage-key',{consent:true})).json()).secret;
+  const token=await key();
+  assert.deepEqual(await stats(),{downloads:{standard:1,linux:2,firewall:3},active:0,checked:time});
+  await stats();
+  assert.equal(hits,1);
+  for(let i=0;i<2;i++)assert.equal((await post('activity',{token},null)).status,200);
+  time+=301000;
+  assert.equal((await stats()).active,1);
+  assert.equal((await db.query('SELECT id FROM rl_accounts')).length,0);
+  assert.equal((await post('forget-key',{token})).status,200);
+  assert.equal((await post('activity',{token},null)).status,401);
+  const other=await key();
+  await post('activity',{token:other},null);
+  time+=31*86400000;
+  assert.equal((await stats()).active,0);
+  time+=60*86400000;
+  assert.equal((await post('activity',{token:other},null)).status,401);
+  await stats();
+  assert.equal((await db.query('SELECT digest FROM rl_opt_in')).length,0);
+  assert.equal((await fetch(origin+'/api/stats')).status,401);
+});

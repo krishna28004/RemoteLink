@@ -44,6 +44,7 @@ export async function initialize(query) {
     'CREATE INDEX IF NOT EXISTS rl_sent ON rl_downloads(sent,account)',
     'CREATE TABLE IF NOT EXISTS rl_activity (account TEXT REFERENCES rl_accounts(id) ON DELETE CASCADE, day TEXT NOT NULL, PRIMARY KEY(account,day))',
     'CREATE INDEX IF NOT EXISTS rl_days ON rl_activity(day)',
+    'CREATE TABLE IF NOT EXISTS rl_opt_in (digest TEXT PRIMARY KEY, last_day TEXT, expires BIGINT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS rl_clients (token TEXT PRIMARY KEY, account TEXT UNIQUE NOT NULL REFERENCES rl_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)'
   ]) await query(sql);
 }
