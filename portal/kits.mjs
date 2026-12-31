@@ -6,9 +6,9 @@ import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 
 const releases={
-  standard:['Windows RC28',145235072,'13faf4cd6b329debdcf49a2f3801f0a74588c685e14d8359f0b92c2e0a34d3ac'],
-  firewall:['Windows Network RC28',145235948,'e786c0e0e83625caa0b7aca5630ebcac6163a970cde4a6cfb142d4151fa508da'],
-  linux:['Linux LAN v1',110155433,'23b6943588695342bf887514a7657802d8c13a6c45cb384cddef024a8ab6ab8f']
+  standard:['Windows RC28 + Android 4047',129032657,'c778ca25cc5a0ab65e290b9062948a77dd506b2cd0df48d13992b6385877b608'],
+  firewall:['Windows Network RC28 + Android 4047',129032860,'285686d7b5f43ec1fe19e77513ea992110b1e004a206db8203c108b04fca6914'],
+  linux:['Linux LAN v1 + Android 4047',110155790,'996351c12ab5b6b8cf755f1f8c416c24c343196526accaa0230bdd892f7a7b5f']
 };
 
 export function cachedKit(url,metadata,path,request=fetch){

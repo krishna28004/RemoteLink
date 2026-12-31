@@ -82,8 +82,8 @@ test('stats show GitHub counts when the hosting provider cannot retrieve them',a
   const page=await browser.newPage();
   const release=await (await fetch(origin+'/release.json')).json();
   await page.route('**/api/summary',route=>route.fulfill({json:{downloads:null,active:2}}));
-  await page.route('https://api.github.com/**',route=>route.fulfill({headers:{'access-control-allow-origin':'*'},json:[{assets:Object.values(release.publicDownloads).map((url,i)=>({browser_download_url:url,download_count:i+1}))}]}));
+  await page.route('https://api.github.com/**',route=>route.fulfill({headers:{'access-control-allow-origin':'*'},json:[{assets:[...Object.values(release.publicDownloads),...Object.values(release.previousDownloads??{}).flat()].map((url,i)=>({browser_download_url:url,download_count:i<3?i+1:0}))}]}));
   await page.goto(origin+'/stats.html');
   await page.getByText('6 ZIP downloads',{exact:true}).waitFor({state:'visible',timeout:6000});
-  assert.equal(await page.locator('#active').textContent(),'2 active reporting keys');
+  assert.equal(await page.locator('#active').textContent(),'2 active Android installations');
 });

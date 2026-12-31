@@ -13,9 +13,13 @@ async function publicCounts(){
   const assets=rows.flatMap(row=>row.assets);
   const result={};
   for(const id of ['standard','firewall','linux']){
-    const count=assets.find(a=>a.browser_download_url===release.publicDownloads[id])?.download_count;
-    if(!Number.isSafeInteger(count)||count<0)throw Error();
-    result[id]=count;
+    const links=new Set([release.publicDownloads[id],...(release.previousDownloads?.[id]??[])]);
+    result[id]=0;
+    for(const link of links){
+      const count=assets.find(a=>a.browser_download_url===link)?.download_count;
+      if(!Number.isSafeInteger(count)||count<0)throw Error('Missing ZIP count');
+      result[id]+=count;
+    }
   }
   return result;
 }
@@ -29,9 +33,8 @@ async function showStats(){
   if(!d)d=await publicCounts().catch(()=>null);
   el('total').textContent=d?(d.standard+d.firewall+d.linux)+' ZIP downloads':'Download count unavailable';
   if(d)el('split').textContent='Windows '+d.standard+' · Windows Network '+d.firewall+' · Linux '+d.linux;
-  el('active').textContent=data.active==null?'Activity count unavailable':data.active+' active reporting keys';
+  el('active').textContent=data.active==null?'Activity count unavailable':data.active+' active Android installations';
   if(data.checked)el('checked').textContent='Checked '+new Date(data.checked).toLocaleString()+'. Counts refresh every five minutes.';
-  el('generate').disabled=data.active==null;
 }
 async function post(path,body){
   const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -40,21 +43,7 @@ async function post(path,body){
 }
 const field=el('secret');
 const valid=()=>/^[a-f0-9]{64}$/.test(field.value);
-el('generate').disabled=true;
-el('generate').onclick=async()=>{
-  if(field.value)return tell('Save the existing key and clear the field first.');
-  el('generate').disabled=true;
-  try{
-    field.value=(await post('usage-key',{consent:true})).secret;
-    tell('Key ready. Copy and save it privately before leaving this page.');
-  }catch{tell('Could not generate a key. Please try again later.')}
-  finally{el('generate').disabled=false}
-};
-el('copy').onclick=async()=>{
-  if(!valid())return tell('Generate a key first.');
-  try{await navigator.clipboard.writeText(field.value);tell('Key copied.')}
-  catch{field.type='text';field.select();tell('Copy the selected key manually and keep it private.')}
-};
+
 el('forget').onclick=async()=>{
   if(!valid())return tell('Paste your private key first.');
   if(!confirm('Delete this activity record and invalidate its key?'))return;

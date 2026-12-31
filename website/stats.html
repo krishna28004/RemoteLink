@@ -7,16 +7,16 @@
     <h1>RemoteLink test stats</h1>
     <section><h2 id="total">Checking ZIP downloads…</h2>
     <p id="split"></p>
-    <p>GitHub counts downloads of the three current ZIPs, including repeats and test downloads. These numbers cannot tell us how many people installed the app.</p></section>
+    <p>GitHub counts downloads of current and previous test ZIPs, including repeats and test downloads. These numbers cannot tell us how many people installed the app.</p></section>
     <section><h2 id="active">Checking activity…</h2>
-    <p>Distinct optional reporting keys used in the last 30 UTC days. One person can use multiple keys. Activity without a key is invisible here.</p>
+    <p>Android installations that opted in and reported a successful connection in the last 30 UTC days. Repeat connections from one installation count once. Reinstalling or using another phone can count again.</p>
     <p id="checked"></p></section>
-    <details><summary>Share app activity voluntarily</summary>
-    <p>Generate one key per PC. On Linux, run <code>python3 reporting.py</code> and restart the receiver. On Windows, use Usage reporting if available in your tray menu. Paste the key only in your own app.</p>
-    <p>We keep a hash of the key, its expiry and the last day your app reported a connection or remote input. The key expires after 90 days. No email, screen or keyboard content is required. <a href="privacy.html">Privacy details</a></p>
-    <button class="button button-primary" id="generate">I agree · Generate reporting key</button>
-    <label>Private reporting key<input id="secret" type="password" autocomplete="off" maxlength="64" placeholder="Keep a copy to delete your record later"></label>
-    <button id="copy">Copy key</button><button id="forget">Delete my record</button>
+    <details><summary>Using Android build 4047 or newer?</summary>
+    <p>Choose Allow after connecting, or go to Menu → Usage reporting on your phone. The app handles reporting automatically. Turn it off there to request deletion.</p>
+    <p>No email or manual key is needed. <a href="privacy.html">Privacy details</a></p></details>
+    <details><summary>Remove an old desktop reporting key</summary>
+    <label>Saved key<input id="secret" type="password" autocomplete="off" maxlength="64"></label>
+    <button id="forget">Delete my record</button>
     <p id="result" role="status"></p>
     <p>Disable reporting in the Windows tray or run <code>python3 reporting.py off</code> on Linux and restart. To delete your record, paste your saved key here and select Delete my record.</p></details>
   </main>

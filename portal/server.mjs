@@ -100,7 +100,7 @@ export function portal({query, origin, owner, send, file, testers=false, preview
       if(path==='/api/stats' && admin && !allow('stats:'+user.id,12,minute))return json(429);
       let data={};
       if(post) {
-        if(req.headers.origin!==origin && !(path==='/api/activity' && !req.headers.origin)) return json(403);
+        if(req.headers.origin!==origin && !(['/api/activity','/api/app-use','/api/forget-key'].includes(path) && !req.headers.origin)) return json(403);
         const form = ['/api/download','/api/download/windows','/api/download/android','/api/download/linux','/api/download/firewall','/api/download/standard'].includes(path) && req.headers['content-type']==='application/x-www-form-urlencoded';
         if(!form && req.headers['content-type']?.split(';')[0]!=='application/json') return json(415);
         if(!allow('ip:'+ip,120,minute)) return json(429);
@@ -118,6 +118,19 @@ export function portal({query, origin, owner, send, file, testers=false, preview
         return json(200,publicData);
       }
       if(preview && path==='/api/summary' && !post)return json(200,await publicSummary());
+      if(query && post && (path==='/api/app-use'||path==='/api/forget-key')){
+        if(typeof data.token!=='string'||!/^[a-f0-9]{64}$/.test(data.token))return json(401);
+        const digest=hash('android:'+data.token);
+        if(path==='/api/app-use'){
+          const time=now();
+          await query(`INSERT INTO rl_app_usage(digest,last_day,expires) VALUES(?,?,?)
+            ON CONFLICT(digest) DO UPDATE SET last_day=excluded.last_day,expires=excluded.expires
+            WHERE rl_app_usage.last_day<excluded.last_day`,digest,day(time),time+90*86400000);
+          return json(200);
+        }
+        await query('DELETE FROM rl_app_usage WHERE digest=?',digest);
+        if(!req.headers.origin)return json(200);
+      }
       if(preview && query && path==='/api/usage-key' && post){
         if(data.consent!==true)return json(400);
         if(!allow('opt:'+ip,10,minute)||!allow('opt-total',500,1440*minute))return json(429);

@@ -192,10 +192,28 @@ test('optional keys count only reported use, expire and can be erased without cr
   assert.equal(hits,1);
   for(let i=0;i<2;i++)assert.equal((await post('activity',{token},null)).status,200);
   time+=301000;
+  // Desktop keys must never double-count a phone.
+  assert.equal((await stats()).active,0);
+  for(let i=0;i<3;i++)assert.equal((await post('app-use',{token},null)).status,200);
+  assert.equal((await post('app-use',{token:'bad'},null)).status,401);
+  assert.equal((await post('app-use',{token},'https://other.example')).status,403);
+  time+=301000;
   assert.equal((await stats()).active,1);
+  time+=86400000;
+  await post('app-use',{token},null);
+  assert.equal((await stats()).active,1);
+  const second='b'.repeat(64);
+  await post('app-use',{token:second},null);
+  time+=301000;
+  assert.equal((await stats()).active,2);
+  await post('forget-key',{token:second},null);
+  time+=301000;
+  assert.equal((await stats()).active,1);
+  assert.notEqual((await db.query('SELECT digest FROM rl_app_usage'))[0].digest,token);
   assert.equal((await db.query('SELECT id FROM rl_accounts')).length,0);
   assert.equal((await post('forget-key',{token})).status,200);
   assert.equal((await post('activity',{token},null)).status,401);
+  await post('app-use',{token},null);
   const other=await key();
   await post('activity',{token:other},null);
   time+=31*86400000;
@@ -203,6 +221,7 @@ test('optional keys count only reported use, expire and can be erased without cr
   time+=60*86400000;
   assert.equal((await post('activity',{token:other},null)).status,401);
   await stats();
+  assert.equal((await db.query('SELECT digest FROM rl_app_usage')).length,0);
   assert.equal((await db.query('SELECT digest FROM rl_opt_in')).length,0);
   assert.equal((await fetch(origin+'/api/stats')).status,401);
 });
