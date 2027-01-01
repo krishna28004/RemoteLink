@@ -1,0 +1,57 @@
+name: Container smoke tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [deploy/website-otp]
+    paths:
+      - 'portal/**'
+      - 'website/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'remote-signaling/**'
+      - '.github/workflows/container-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build portal image
+        run: docker build -f portal/Dockerfile -t remotelink-portal-smoke .
+      - name: Verify portal in container
+        run: |
+          set -eu
+          docker run -d --name portal-smoke -p 127.0.0.1:18082:8082 \
+            -e PORTAL_MODE=owner-preview \
+            -e PORTAL_ORIGIN=https://example.org \
+            -e PORTAL_ADMIN=owner@example.org remotelink-portal-smoke
+          trap 'docker logs portal-smoke; docker rm -f portal-smoke' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18082/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18082/api/health | grep '"preview":true'
+          curl -fsS -H 'Host: example.org' http://127.0.0.1:18082/download.html | grep 'Download RemoteLink'
+          test "$(curl -s -H 'Host: example.org' -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18082/account.html?update=android')" = 302
+          docker exec portal-smoke node -e "if(process.getuid()===0)process.exit(1)"
+      - name: Build signaling image
+        run: docker build -t remotelink-signaling-smoke .
+      - name: Verify signaling in container
+        run: |
+          set -eu
+          docker run -d --name signaling-smoke --network host \
+            -e RemoteLink__ProvisionKey="$(openssl rand -hex 32)" \
+            -e RemoteLink__SignalingPort=15090 \
+            -e RemoteLink__RegistryPath=/tmp/remotelink-smoke.json remotelink-signaling-smoke
+          trap 'docker logs signaling-smoke; docker rm -f signaling-smoke' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:15090/health > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:15090/health | grep '"status":"ready"'
+          docker exec signaling-smoke sh -c 'test "$(id -u)" -ne 0'
