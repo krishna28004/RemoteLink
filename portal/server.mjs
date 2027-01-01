@@ -188,7 +188,7 @@ export function portal({query, origin, owner, send, file, getUpdate=publicUpdate
         } catch(error) {
           const reason=error instanceof BrevoError ? error.message : 'send_failed';
           console.error(new Date().toISOString(),'OTP delivery',reason,
-            error instanceof BrevoError ? error.status : '', !secure && error instanceof BrevoError ? error.ip ?? '' : '');
+            error instanceof BrevoError ? error.status : '', error instanceof BrevoError && reason==='ip_blocked' ? error.ip ?? '' : '');
           return json(503,{error:!secure && reason==='ip_blocked'?'ip_blocked':'mail_unavailable'});
         } finally {pending.delete(email)}
         limits.set('cool:'+email,{until:now()+minute});
