@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>Download RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=rc26-guide2"><script src="site.js?v=testers1" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#151513"><meta name="description" content="Download the RemoteLink Windows and Android apps."><title>Download RemoteLink</title><link rel="icon" href="assets/link-mark.svg" type="image/svg+xml"><script src="theme.js"></script><link rel="stylesheet" href="styles.css?v=4047-update"><script src="site.js?v=4047-update" defer></script></head>
 <body class="home downloads">
   <header class="site-header"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">↔</span><span>RemoteLink</span></a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="how-it-works.html">How it works</a><a href="support.html">Support</a></nav><a class="header-cta" href="download.html" aria-current="page">Downloads</a></header>
   <main class="wrap download-main">
@@ -24,15 +24,21 @@
     </section>
     <div class="kit-info">
       <p id="release-summary" role="status">RC28 + Android 4047 preview. Windows installer is unsigned.</p>
-      <details id="package-details" hidden><summary>Verify download</summary><p id="package-integrity"></p></details>
+      <details id="package-details" hidden><summary>Verify download</summary><div id="package-integrity"></div></details>
     </div>
+    <section id="android-update" hidden aria-labelledby="android-title">
+      <h2 id="android-title">Already have the PC app?</h2>
+      <p>Update Android on your phone. Keep your existing installation to preserve pairing. Earlier debug builds use a different signing key. If Android blocks installation, stop and <a href="support.html">get help</a>.</p>
+      <a class="button button-primary" id="android-direct" hidden>Download Android APK</a>
+      <p id="android-fallback">Use the APK inside your setup ZIP. You can skip the PC installer.</p>
+    </section>
     <section id="variants" aria-labelledby="variant-title">
       <h2 id="variant-title">Choose your setup</h2>
       <p>Android 4047 · Optional usage reporting is automatic after you choose Allow. Existing debug previews cannot be updated with this signing key.</p>
       <div class="download-grid">
         <article class="download-card"><span aria-hidden="true">01</span><div><h3>Windows x64</h3><p>Unsigned PC installer, Android app and pairing guide.</p></div><a id="standard-kit">Windows ZIP</a></article>
         <article class="download-card"><span aria-hidden="true">02</span><div><h3>Linux LAN · v1 test</h3><p>Desktop receiver + Android APK. Same LAN only. Requires ASP.NET Core 10, GTK 3, Secret Service and an XDG RemoteDesktop portal. No screen sharing. Physical testing pending.</p></div><a id="linux-kit">Linux test ZIP</a></article>
-        <article class="download-card"><span aria-hidden="true">03</span><div><h3>Windows · Network setup</h3><p>Full Windows companion and Android app. Remote access requires permitted outbound signaling and WebRTC traffic.</p></div><a id="firewall-kit">Windows Network ZIP</a></article>
+        <article class="download-card"><span aria-hidden="true">03</span><div><h3>Windows · Network setup</h3><p>Same Windows installer with a network setup guide. Your network must allow signaling and WebRTC traffic. Keep your firewall on.</p></div><a id="firewall-kit">Windows Network ZIP</a></article>
       </div>
     </section>
     <section hidden aria-labelledby="separate">

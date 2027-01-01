@@ -225,3 +225,51 @@ test('optional keys count only reported use, expire and can be erased without cr
   assert.equal((await db.query('SELECT digest FROM rl_opt_in')).length,0);
   assert.equal((await fetch(origin+'/api/stats')).status,401);
 });
+
+test('preview announces only a matching published APK and rechecks after cache expiry',async()=>{
+  const {updateLookup}=await import('./public-update.mjs');
+  const {android}=JSON.parse(await readFile(join(import.meta.dirname,'../website/release.json'),'utf8'));
+  const {version,build,bytes,sha256}=android;
+  const tag_name='android-'+build+'-test';
+  const url='https://github.com/krishna28004/RemoteLink/releases/download/'+tag_name+'/RemoteLink-'+build+'-universal-release.apk';
+  const asset={browser_download_url:url,state:'uploaded',digest:'sha256:'+sha256,size:bytes};
+  let count=0,time=0;
+  const lookup=updateLookup(async()=>Response.json({tag_name,assets:++count===1?[asset]:[]}),()=>time);
+  assert.deepEqual(await lookup(),{android:{version,build,bytes,sha256,url}});
+  await lookup();
+  assert.equal(count,1);
+  time+=300001;
+  assert.deepEqual(await lookup(),{});
+  for(const change of [{draft:true},{tag_name:'other'},...[{size:0},{digest:'invalid'},{state:'open'},{browser_download_url:'https://example.org'}].map(a=>({assets:[{...asset,...a}]}))]){
+    assert.deepEqual(await updateLookup(async()=>Response.json({tag_name,assets:[asset],...change}))(),{});
+  }
+  assert.deepEqual(await updateLookup(async()=>{throw Error('offline')})(),{});
+});
+
+test('busy activity endpoint leaves login available',async t=>{
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port,owner='owner@example.org';
+  const server=portal({origin,preview:true,owner,now:()=>1,send:async()=>{}});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const post=path=>fetch(origin+'/api/'+path,{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({email:owner})});
+  for(let i=0;i<120;i++)await (await post('app-use')).text();
+  assert.equal((await post('app-use')).status,429);
+  assert.equal((await post('send')).status,200);
+});
+
+test('portal Docker allowlist covers the complete local runtime import tree',async()=>{
+  const source=name=>readFile(join(import.meta.dirname,name),'utf8');
+  const docker=await source('Dockerfile');
+  const rules=(await source('Dockerfile.dockerignore')).split(/\r?\n/);
+  const files=new Set(['server.mjs','package.json','package-lock.json']);
+  for(const name of files){
+    assert.ok(docker.split(/\s+/).includes('portal/'+name),name+' missing in Dockerfile');
+    assert.ok(rules.indexOf('!portal/'+name)>rules.indexOf('portal/*'),name+' excluded from build');
+    if(name.endsWith('.mjs')){
+      for(const [,dependency] of (await source(name)).matchAll(/from\s*['"]\.\/([^'"]+\.mjs)['"]/g))files.add(dependency);
+    }
+  }
+  assert.ok(rules.includes('!website/release.json'));
+  assert.ok(!rules.some(rule=>rule.startsWith('!portal/') && rule!=='!portal/' && !files.has(rule.slice(8))));
+});

@@ -33,6 +33,30 @@ async function configureDownloads() {
           primary.removeAttribute('aria-disabled');
         }
       }
+      if (!verified && document.querySelector('#android-update')) {
+        document.querySelector('#android-update').hidden=false;
+        const details=document.querySelector('#package-details');
+        const list=document.querySelector('#package-integrity');
+        const files={...release.files,android:release.android};
+        for(const [id,title] of Object.entries({standard:'Windows ZIP',firewall:'Windows Network ZIP',linux:'Linux ZIP',android:'Android APK'})){
+          const item=files[id];
+          if(!/^[a-f0-9]{64}$/.test(item?.sha256)||!Number.isSafeInteger(item.bytes)||item.bytes<=0)continue;
+          const line=document.createElement('p');
+          line.textContent=title+' · '+(item.bytes/1048576).toFixed(1)+' MiB · SHA-256 '+item.sha256;
+          list.append(line);
+          details.hidden=false;
+        }
+        fetch('/api/updates',{cache:'no-store',redirect:'error'}).then(r=>r.ok?r.json():{}).then(({android})=>{
+          const expected=release.android;
+          if(!android || android.build!==expected.build || android.sha256!==expected.sha256 || android.bytes!==expected.bytes)return;
+          const link=document.querySelector('#android-direct');
+          const base='https://github.com/krishna28004/RemoteLink/releases/download/android-'+expected.build+'-test/';
+          if(android.url!==base+'RemoteLink-'+expected.build+'-universal-release.apk')return;
+          link.href=android.url;
+          link.hidden=false;
+          document.querySelector('#android-fallback').hidden=true;
+        }).catch(()=>{});
+      }
       const summary = document.querySelector('#release-summary');
       if (summary) summary.textContent = (verified ? 'Verify your email once per session. ' : '') +
         'Test builds. Windows installers are unsigned. Keep security protections on.';

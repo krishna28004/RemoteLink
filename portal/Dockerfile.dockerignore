@@ -7,6 +7,9 @@ portal/*
 !portal/store.mjs
 !portal/brevo.mjs
 !portal/updates.mjs
+!portal/kits.mjs
+!portal/summary.mjs
+!portal/public-update.mjs
 !website/
 website/*
 !website/*.html

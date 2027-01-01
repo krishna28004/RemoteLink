@@ -1,4 +1,9 @@
 /* RemoteLink — graphite, warm neutral and signal amber. */
+#package-integrity { overflow-wrap:anywhere; max-width:100%; font-size:13px; }
+.kit-info details { min-width:0; }
+#android-update { padding:18px 0; border-bottom:1px solid var(--line); scroll-margin-top:96px; }
+#android-update p { margin:8px 0; color:var(--muted); }
+#android-update [hidden], #android-update[hidden] { display:none; }
 :root {
   color-scheme: dark;
   --bg: #151513;

@@ -9,8 +9,11 @@
   "android": {
     "applicationId": "io.github.krishna28004.remotelink_android",
     "playStoreUrl": null,
-    "version": null,
-    "installQrImage": null
+    "version": "0.4.0-rc.29",
+    "installQrImage": null,
+    "build": 4047,
+    "bytes": 110102672,
+    "sha256": "4888b1a0fab366dea3f324be1eac70fac20e6cac6017733ecd374ce531cf50d5"
   },
   "package": {
     "version": null,
@@ -32,5 +35,19 @@
     "firewall": [
       "https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip"
     ]
+  },
+  "files": {
+    "standard": {
+      "bytes": 129032657,
+      "sha256": "c778ca25cc5a0ab65e290b9062948a77dd506b2cd0df48d13992b6385877b608"
+    },
+    "firewall": {
+      "bytes": 129032860,
+      "sha256": "285686d7b5f43ec1fe19e77513ea992110b1e004a206db8203c108b04fca6914"
+    },
+    "linux": {
+      "bytes": 110155790,
+      "sha256": "996351c12ab5b6b8cf755f1f8c416c24c343196526accaa0230bdd892f7a7b5f"
+    }
   }
 }

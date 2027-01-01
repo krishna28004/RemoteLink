@@ -1,4 +1,5 @@
 import {summary} from './summary.mjs';
+import {publicUpdate} from './public-update.mjs';
 import {testerKits} from './kits.mjs';
 import {sendCode,BrevoError} from './brevo.mjs';
 import { createServer } from 'node:http';
@@ -38,7 +39,7 @@ export async function loadVariants(folder,version){
   return variants;
 }
 
-export function portal({query, origin, owner, send, file, testers=false, preview=false, variants={}, updates={}, now=Date.now, daily=250}) {
+export function portal({query, origin, owner, send, file, getUpdate=publicUpdate, testers=false, preview=false, variants={}, updates={}, now=Date.now, daily=250}) {
   const publicSummary=summary(query,now);
   const pending=new Set();
   const sessions=new Map(), codes=new Map(), limits=new Map();
@@ -70,6 +71,13 @@ export function portal({query, origin, owner, send, file, testers=false, preview
       const post=req.method==='POST';
       if(!post && req.method!=='GET') return json(405);
       if(path==='/api/health' && !post){const ready=!!(file && updates.windows && updates.android);return json(ready?200:503,{ready});}
+      if(preview && !post && path==='/account.html'){
+        const platform=new URL(req.url,origin).searchParams.get('update');
+        if(platform==='android'||platform==='windows'){
+          res.writeHead(302,{Location:'/download.html#'+(platform==='android'?'android-update':'variants')});
+          return res.end();
+        }
+      }
       if(!path.startsWith('/api/')) {
         const name=path==='/'?'/index.html':path;
         if(post || !pages.test(name)) return json(404);
@@ -103,7 +111,11 @@ export function portal({query, origin, owner, send, file, testers=false, preview
         if(req.headers.origin!==origin && !(['/api/activity','/api/app-use','/api/forget-key'].includes(path) && !req.headers.origin)) return json(403);
         const form = ['/api/download','/api/download/windows','/api/download/android','/api/download/linux','/api/download/firewall','/api/download/standard'].includes(path) && req.headers['content-type']==='application/x-www-form-urlencoded';
         if(!form && req.headers['content-type']?.split(';')[0]!=='application/json') return json(415);
-        if(!allow('ip:'+ip,120,minute)) return json(429);
+        const metric=['/api/activity','/api/app-use','/api/forget-key'].includes(path);
+        if(!allow((metric?'reports:':'ip:')+ip,120,minute)){
+          res.setHeader('Retry-After','60');
+          return json(429);
+        }
         let raw='';
         for await (const chunk of req) {raw+=chunk;if(raw.length>2048)return json(413)}
         try { data=form?{}:JSON.parse(raw)??{} } catch {return json(400)}
@@ -111,6 +123,7 @@ export function portal({query, origin, owner, send, file, testers=false, preview
       const setCookie=(value,age)=>res.setHeader('Set-Cookie',cookie+'='+value+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+age+(secure?'; Secure':''));
       if(path==='/api/session'&&!post) return json(200,{email:user?.email,admin,mailReady:!!send});
       if(path==='/api/updates'&&!post){
+        if(preview)return json(200,await getUpdate());
         const publicData={};
         for(const [platform,item] of Object.entries(updates)){
           publicData[platform]={version:item.version,build:item.build,sha256:item.sha256,bytes:item.bytes};

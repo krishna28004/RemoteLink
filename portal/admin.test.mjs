@@ -87,3 +87,32 @@ test('stats show GitHub counts when the hosting provider cannot retrieve them',a
   await page.getByText('6 ZIP downloads',{exact:true}).waitFor({state:'visible',timeout:6000});
   assert.equal(await page.locator('#active').textContent(),'2 active Android installations');
 });
+
+test('preview update link, ZIP fallback and checksums at phone and desktop widths',async t=>{
+  const port=randomInt(30000,49000),origin='http://127.0.0.1:'+port;
+  let update={};
+  const server=portal({origin,preview:true,getUpdate:async()=>update});
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const {publicDownloads,android}=await (await fetch(origin+'/release.json')).json();
+  const url=publicDownloads.standard.replace(/Windows-(\d+)\.zip$/,'$1-universal-release.apk');
+  for(const width of [360,1280]){
+    const page=await browser.newPage({viewport:{width,height:800}});
+    page.setDefaultTimeout(5000);
+    for(const target of [null,'https://example.org/fake.apk',url]){
+      update=target?{android:{...android,url:target}}:{};
+      await page.goto(origin+'/account.html?update=android',{waitUntil:'networkidle'});
+      assert.equal(page.url(),origin+'/download.html#android-update');
+      assert.equal(await page.isVisible('#android-direct'),target===url);
+      assert.equal(await page.isVisible('#android-fallback'),target!==url);
+      for(const [id,link] of Object.entries(publicDownloads))assert.equal(await page.getAttribute('#'+id+'-kit','href'),link);
+      await page.click('#package-details summary');
+      assert.equal(await page.locator('#package-integrity p').count(),4);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
+    await page.close();
+  }
+});
