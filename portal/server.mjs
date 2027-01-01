@@ -84,7 +84,6 @@ export function portal({query, origin, owner, send, file, getUpdate=publicUpdate
         if(post || !pages.test(name)) return json(404);
         const bytes=await readFile(join(site,name)).catch(()=>null);
         if(!bytes) return json(404);
-        if(testers && name==='/release.json')return json(200,{status:'pre-release',requireLogin:true,kits:Object.keys(variants)});
         res.setHeader('Content-Type',types[extname(name)]);
         return res.end(bytes);
       }

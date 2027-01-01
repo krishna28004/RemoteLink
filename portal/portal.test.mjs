@@ -147,16 +147,16 @@ test('tester kits require OTP and count only verified transfers',async t=>{
   await once(server,'listening');
   t.after(async()=>{server.close();await db.close();await rm(dir,{recursive:true,force:true})});
   const release=await (await fetch(origin+'/release.json')).json();
-  assert.equal(release.requireLogin,true);
-  assert.equal(release.publicDownloads,undefined);
+  assert.notEqual(release.requireLogin,true);
+  assert.deepEqual(Object.keys(release.publicDownloads).sort(),['firewall','linux','standard']);
   let cookie='';
   const post=(endpoint,data={})=>fetch(origin+'/api/'+endpoint,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(data)});
-  for(const id of release.kits)assert.equal((await post('download/'+id)).status,401);
+  for(const id of ['standard','linux','firewall'])assert.equal((await post('download/'+id)).status,401);
   assert.equal(requests,0);
   const {id}=await (await post('send',{email:'tester@example.org'})).json();
   cookie=(await post('verify',{id,code})).headers.get('set-cookie').split(';')[0];
   assert.equal((await post('download/linux')).status,503);
-  for(const kind of [...release.kits,'linux']){
+  for(const kind of ['standard','linux','firewall','linux']){
     const response=await post('download/'+kind);
     assert.equal(response.status,200);
     assert.equal(await response.text(),kind);

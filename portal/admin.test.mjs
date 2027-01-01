@@ -56,18 +56,13 @@ test('tester chooser keeps the selected ZIP across sign-in in Chrome',async t=>{
   t.after(()=>browser.close());
   const page=await browser.newPage();
   page.setDefaultTimeout(6000);
+  await page.goto(origin+'/download.html');
   for(const id of ['linux','standard','firewall']){
-    await page.goto(origin+'/download.html');
-    await page.locator('#'+id+'-kit[href]').click();
-    await page.waitForURL(origin+'/account.html?kit='+id);
-    if(id==='linux'){
-      await page.locator('[name=email]').fill('tester@example.org');
-      await page.locator('#login button').click();
-      await page.locator('[name=code]').waitFor();
-      await page.locator('[name=code]').fill(code);
-      await page.locator('#verify button').first().click();
-    }
-    await page.locator('#get-kit[action="/api/download/'+id+'"] button[name=download]').waitFor();
+    const link=page.locator('#'+id+'-kit[href]');
+    await link.waitFor();
+    const href=await link.getAttribute('href');
+    if(!href.startsWith('https://github.com/krishna28004/RemoteLink/releases/download/'))
+      throw Error('Expected public ZIP link');
   }
 });
 
