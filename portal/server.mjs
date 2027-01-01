@@ -78,6 +78,7 @@ export function portal({query, origin, owner, send, file, getUpdate=publicUpdate
           return res.end();
         }
       }
+      if(path==='/index.html' && !post){res.writeHead(308,{Location:'/'+req.url.slice(path.length)});return res.end();}
       if(!path.startsWith('/api/')) {
         const name=path==='/'?'/index.html':path;
         if(post || !pages.test(name)) return json(404);

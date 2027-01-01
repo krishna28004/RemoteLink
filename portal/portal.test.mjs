@@ -34,6 +34,9 @@ test('account, download and reporting lifecycle with simulated delivery',async t
     assert.match(value,/HttpOnly; SameSite=Strict/);
     return value.split(';')[0];
   };
+  await check(fetch(origin+'/'),200);
+  const homeRedirect=await check(fetch(origin+'/index.html?ref=test',{redirect:'manual'}),308);
+  assert.equal(homeRedirect.headers.get('location'),'/?ref=test');
   await check(fetch(origin+'/private/kit.json'),404);
   await check(fetch(origin+'/local-preview/kit.json'),404);
   await check(call('download','download=zip'),401);
