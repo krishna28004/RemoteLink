@@ -21,31 +21,33 @@
     "sha256": null
   },
   "publicDownloads": {
-    "standard": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-RC30-4047.zip",
-    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-Network-RC30-4047.zip",
+    "standard": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc31-preview/RemoteLink-Windows-RC31-4047.zip",
+    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc31-preview/RemoteLink-Windows-Network-RC31-4047.zip",
     "linux": "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Linux-LAN-test-4047.zip"
   },
   "previousDownloads": {
     "standard": [
       "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-standard.zip",
-      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-4047.zip"
+      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-4047.zip",
+      "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-RC30-4047.zip"
     ],
     "linux": [
       "https://github.com/krishna28004/RemoteLink/releases/download/linux-v1-test/RemoteLink-Linux-v1-test.zip"
     ],
     "firewall": [
       "https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip",
-      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-Network-4047.zip"
+      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-Network-4047.zip",
+      "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-Network-RC30-4047.zip"
     ]
   },
   "files": {
     "standard": {
-      "bytes": 185891491,
-      "sha256": "9911e386d3950613a80efbc5303a4fe03ea9577e80bd81755e14990cd44c257f"
+      "bytes": 185879536,
+      "sha256": "b8665dc38a1c17b990476a035968d5aa1f0af91fa40a85a54d337f72de3a8410"
     },
     "firewall": {
-      "bytes": 185891972,
-      "sha256": "5079cbda212823007c1e54a458f33e7843e17862f84c5a6e2918acef68a14820"
+      "bytes": 185880017,
+      "sha256": "659cb4033e29f22ae7512c67176a8f36278f315b7e7d78a64210a0dac7677d5e"
     },
     "linux": {
       "bytes": 110155790,
