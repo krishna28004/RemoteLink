@@ -149,6 +149,9 @@ test('tester kits require OTP and count only verified transfers',async t=>{
   const release=await (await fetch(origin+'/release.json')).json();
   assert.notEqual(release.requireLogin,true);
   assert.deepEqual(Object.keys(release.publicDownloads).sort(),['firewall','linux','standard']);
+  const summary=await (await fetch(origin+'/api/summary')).json();
+  assert.equal(summary.active,0);
+  assert.deepEqual(Object.keys(summary).sort(),['active','checked','downloads']);
   let cookie='';
   const post=(endpoint,data={})=>fetch(origin+'/api/'+endpoint,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(data)});
   for(const id of ['standard','linux','firewall'])assert.equal((await post('download/'+id)).status,401);

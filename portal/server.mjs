@@ -130,7 +130,7 @@ export function portal({query, origin, owner, send, file, getUpdate=publicUpdate
         }
         return json(200,publicData);
       }
-      if(preview && path==='/api/summary' && !post)return json(200,await publicSummary());
+      if(path==='/api/summary' && !post)return json(200,await publicSummary());
       if(query && post && (path==='/api/app-use'||path==='/api/forget-key')){
         if(typeof data.token!=='string'||!/^[a-f0-9]{64}$/.test(data.token))return json(401);
         const digest=hash('android:'+data.token);

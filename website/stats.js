@@ -32,9 +32,9 @@ async function showStats(){
   let d=data.downloads;
   if(!d)d=await publicCounts().catch(()=>null);
   el('total').textContent=d?(d.standard+d.firewall+d.linux)+' ZIP downloads':'Download count unavailable';
-  if(d)el('split').textContent='Windows '+d.standard+' · Windows Network '+d.firewall+' · Linux '+d.linux;
+  el('split').textContent=d?'Windows '+d.standard+' · Windows Network '+d.firewall+' · Linux '+d.linux:'';
   el('active').textContent=data.active==null?'Activity count unavailable':data.active+' active Android installations';
-  if(data.checked)el('checked').textContent='Checked '+new Date(data.checked).toLocaleString()+'. Counts refresh every five minutes.';
+  el('checked').textContent=data.checked?'Checked '+new Date(data.checked).toLocaleString()+'. Counts refresh every five minutes.':'Live activity could not be refreshed. Retrying every five minutes.';
 }
 async function post(path,body){
   const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -54,3 +54,5 @@ el('forget').onclick=async()=>{
   }catch{tell('Deletion failed. Keep the key and retry later.')}
 };
 showStats();
+setInterval(showStats,300000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)showStats()});
