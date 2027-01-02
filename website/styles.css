@@ -39,8 +39,8 @@ h1, h2, h3 { line-height: 1.15; }
 }
 .brand { display: inline-flex; align-items: center; gap: 9px; font-size: 19px; font-weight: 700; letter-spacing: -.038em; white-space: nowrap; }
 .brand-mark {
-  display: inline-block; width: 30px; height: 30px; font-size: 0;
-  background: url("assets/link-mark.svg") center / contain no-repeat;
+  display: inline-block; width: 34px; height: 34px; font-size: 0;
+  background: url("assets/remotelink-mark.png") center / contain no-repeat;
 }
 .site-header nav, .site-footer nav { display: flex; align-items: center; gap: 30px; }
 .site-header nav a, .site-footer nav a { font-size: 14px; color: var(--muted); }
@@ -183,7 +183,6 @@ h1, h2, h3 { line-height: 1.15; }
   --accent: #164dff;
   --accent-hover: #103dcc;
 }
-[data-theme="light"] .brand-mark { background-image: url("assets/link-mark-light.svg"); }
 [data-theme="light"] .header-cta { border-color: #aebff3; }
 [data-theme="light"] .button-primary { color: #fff; }
 [data-theme="light"] .button-primary:hover { color: #fff; }

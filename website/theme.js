@@ -10,7 +10,7 @@
     const theme = current();
     document.documentElement.dataset.theme = theme;
     const icon = document.querySelector('link[rel=icon]');
-    if (icon) icon.href = theme === 'light' ? 'assets/link-mark-light.svg' : 'assets/link-mark.svg';
+    if (icon) icon.href = 'assets/remotelink-mark.png';
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = theme === 'light' ? '#eef1f5' : '#151513';
     const button = document.querySelector('.theme-toggle');
