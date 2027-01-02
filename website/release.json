@@ -21,29 +21,31 @@
     "sha256": null
   },
   "publicDownloads": {
-    "standard": "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-4047.zip",
-    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-Network-4047.zip",
+    "standard": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-RC30-4047.zip",
+    "firewall": "https://github.com/krishna28004/RemoteLink/releases/download/windows-rc30-preview/RemoteLink-Windows-Network-RC30-4047.zip",
     "linux": "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Linux-LAN-test-4047.zip"
   },
   "previousDownloads": {
     "standard": [
-      "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-standard.zip"
+      "https://github.com/krishna28004/RemoteLink/releases/download/rc28-downloads/RemoteLink-RC28-standard.zip",
+      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-4047.zip"
     ],
     "linux": [
       "https://github.com/krishna28004/RemoteLink/releases/download/linux-v1-test/RemoteLink-Linux-v1-test.zip"
     ],
     "firewall": [
-      "https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip"
+      "https://github.com/krishna28004/RemoteLink/releases/download/rc28-windows-network/RemoteLink-RC28-Windows-Network.zip",
+      "https://github.com/krishna28004/RemoteLink/releases/download/android-4047-test/RemoteLink-Windows-Network-4047.zip"
     ]
   },
   "files": {
     "standard": {
-      "bytes": 129032657,
-      "sha256": "c778ca25cc5a0ab65e290b9062948a77dd506b2cd0df48d13992b6385877b608"
+      "bytes": 185891491,
+      "sha256": "9911e386d3950613a80efbc5303a4fe03ea9577e80bd81755e14990cd44c257f"
     },
     "firewall": {
-      "bytes": 129032860,
-      "sha256": "285686d7b5f43ec1fe19e77513ea992110b1e004a206db8203c108b04fca6914"
+      "bytes": 185891972,
+      "sha256": "5079cbda212823007c1e54a458f33e7843e17862f84c5a6e2918acef68a14820"
     },
     "linux": {
       "bytes": 110155790,

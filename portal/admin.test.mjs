@@ -93,7 +93,7 @@ test('preview update link, ZIP fallback and checksums at phone and desktop width
   const browser=await chromium.launch({channel:'chrome',headless:true});
   t.after(()=>browser.close());
   const {publicDownloads,android}=await (await fetch(origin+'/release.json')).json();
-  const url=publicDownloads.standard.replace(/Windows-(\d+)\.zip$/,'$1-universal-release.apk');
+  const url=`https://github.com/krishna28004/RemoteLink/releases/download/android-${android.build}-test/RemoteLink-${android.build}-universal-release.apk`;
   for(const width of [360,1280]){
     const page=await browser.newPage({viewport:{width,height:800}});
     page.setDefaultTimeout(5000);
@@ -103,6 +103,7 @@ test('preview update link, ZIP fallback and checksums at phone and desktop width
       assert.equal(page.url(),origin+'/download.html#android-update');
       assert.equal(await page.isVisible('#android-direct'),target===url);
       assert.equal(await page.isVisible('#android-fallback'),target!==url);
+      assert.equal(await page.getAttribute('#package-download','href'), publicDownloads.standard);
       for(const [id,link] of Object.entries(publicDownloads))assert.equal(await page.getAttribute('#'+id+'-kit','href'),link);
       await page.click('#package-details summary');
       assert.equal(await page.locator('#package-integrity p').count(),4);
