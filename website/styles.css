@@ -260,6 +260,9 @@ h1, h2, h3 { line-height: 1.15; }
 }
 .device-stage::before {
   content:""; position:absolute; inset:0;
+  background:url("assets/hero-devices-dark-v2.webp") center / contain no-repeat;
+}
+[data-theme="light"] .device-stage::before {
   background:url("assets/hero-light.webp") right 32% / 144% auto no-repeat;
   clip-path:polygon(15% 0,100% 0,100% 100%,0 100%,0 82%,10% 80%,10% 68%,15% 64%);
   mask-image:linear-gradient(to bottom, black 91%, transparent);
