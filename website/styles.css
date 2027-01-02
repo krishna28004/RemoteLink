@@ -593,3 +593,26 @@ h1, h2, h3 { line-height: 1.15; }
   }
   [data-theme="dark"] .landing-page .feature-grid { background:none; }
 }
+
+/* Keep the landing copy aligned consistently in both themes. */
+[data-theme="light"] .landing-page .hero-copy .eyebrow { display:none; }
+[data-theme="light"] .landing-page .hero-break { display:none; }
+[data-theme="light"] .landing-page .hero h1 {
+  font-size:clamp(34px, 4.1vw, 66px);
+  font-weight:600; letter-spacing:-.045em; line-height:1.08;
+}
+[data-theme="light"] .landing-page .hero-intro {
+  max-width:480px; margin:20px 0 24px;
+  font-size:clamp(16px, 1.5vw, 22px); line-height:1.45; text-wrap:pretty;
+}
+@media (min-width:761px) {
+  [data-theme="light"] .landing-page .hero {
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    min-height:clamp(330px, 34vw, 650px);
+  }
+  [data-theme="light"] .landing-page .hero-copy { max-width:none; }
+}
+@media (max-width:760px) {
+  [data-theme="light"] .landing-page .hero h1 { font-size:clamp(30px, 7.5vw, 48px); }
+  [data-theme="light"] .landing-page .hero-intro { margin:14px auto 18px; }
+}
